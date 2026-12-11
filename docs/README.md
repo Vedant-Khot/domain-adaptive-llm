@@ -10,6 +10,7 @@ Goal: take a GPT-2 model, implemented from scratch in `llm_core/`, and adapt it 
 | [decisions.md](decisions.md) | Decisions made and why (decision log) |
 | [brainstorming.md](brainstorming.md) | Multi-domain pipeline design, architecture-change cases, narrow domains |
 | [qa.md](qa.md) | Questions asked during the project and their answers |
+| [glossary.md](glossary.md) | Key terms: perplexity, forgetting, LoRA, tokens, epochs… |
 | [next-steps.md](next-steps.md) | Open questions and the agreed order of work |
 
 ## Current status (2026-12-11)
