@@ -1,0 +1,59 @@
+# Pipeline: how to run
+
+## Scripts
+
+| Script | Role |
+|---|---|
+| `prepare_pubmed.py` | Downloads PubMed abstracts through the NCBI E-utilities API (stdlib only). It filters to `medline[sb]` journal articles, removes exact duplicates, shuffles, splits 90/10, and writes `data/medical/{train,val}.txt` |
+| `adapt.py` | Loads GPT-2 into `llm_core.GPTModel`. It measures val perplexity before and after training, trains with `train_model`, asserts that perplexity dropped, and saves `checkpoints/<domain>-<model>.pt` |
+| `evaluate.py` | Compares base GPT-2 with the adapted model: perplexity on **unseen** domain text (2015 abstracts) and on general text, plus samples for 3 medical prompts and 1 general prompt |
+| `kaggle_kernel/run.py` | Kaggle entry point: copies the code from the attached dataset, then runs prepare → adapt → evaluate |
+
+## Flow
+
+```
+prepare_pubmed.py ──► data/medical/{train,val}.txt
+                          │
+adapt.py ──────────────► checkpoints/medical-gpt2.pt   (BEFORE/AFTER ppl + assert)
+                          │
+evaluate.py ───────────► base vs adapted table: domain (unseen) ppl, general ppl, samples
+```
+
+## Key flags
+
+```
+prepare_pubmed.py --years 2000-2024 --n 20000      # spread across years; 2015 excluded (test year)
+                  --exclude_year 2015 --query "..." --out data/medical
+adapt.py          --domain medical --model gpt2|gpt2-medium --epochs 1 --lr 2e-5 --batch 8 --ctx 256
+evaluate.py       --ckpt <path> --domain_test data/medical_test --general data/general/the-verdict.txt
+```
+
+## Test data (held out)
+
+- `data/medical_test/`: 265 abstracts from **2015**. Training never uses that year.
+- `data/general/the-verdict.txt`: a short story, about 5k tokens. Too small to give a reliable number (see [qa.md](qa.md#q-why-is-the-44-number-noisy)).
+
+## Running on Kaggle (CLI)
+
+One-time setup: install the `kaggle` CLI and put the API token in `C:\Users\Admin\.kaggle\access_token`. Phone verification on the Kaggle account is **required** for internet access in kernels.
+
+```bash
+# 1. code → private dataset (zip must keep the data/ folder structure)
+powershell Compress-Archive -Path llm_core, prepare_pubmed.py, adapt.py, evaluate.py, data -DestinationPath kaggle_ds/llm-medical.zip -Force
+python -m kaggle datasets version -p kaggle_ds -m "message"
+# 2. run
+python -m kaggle kernels push -p kaggle_kernel          # GPU + internet set in kernel-metadata.json
+python -m kaggle kernels status vedant3khot/medical-gpt2-adapt
+python -m kaggle kernels output vedant3khot/medical-gpt2-adapt -p kaggle_out_vN
+```
+
+- Dataset: `vedant3khot/llm-medical`. Kernel: `vedant3khot/medical-gpt2-adapt` (both private).
+- The CLI can't cancel a run. Pushing a new version replaces a queued one.
+- Run heavy jobs on Kaggle: the local PC runs low on memory, and Claude Code has stopped background jobs because of it.
+
+## Known limits
+
+- PubMed returns at most 9,999 results per search, so `--years` splits the query by year.
+- Searches limited to one year return book chapters first, hence the `medline[sb]` filter.
+- No near-duplicate removal (exact duplicates only).
+- No mixed precision. Lower `--batch` for gpt2-medium.

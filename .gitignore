@@ -1,0 +1,17 @@
+# third-party book code (download separately: github.com/rasbt/LLMs-from-scratch)
+LLMs-from-scratch-main/
+# model weights and Kaggle outputs (too large for git)
+*.pt
+*.pth
+checkpoints/
+kaggle_out*/
+# build artifacts and downloaded data
+*.zip
+data/medical/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+# secrets
+.kaggle/
+access_token
+kaggle.json

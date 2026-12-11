@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LLM Architecture & Component Tracer with Full Mathematics</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: rgba(0,0,0,0.05); border-radius: 4px; }
+    ::-webkit-scrollbar-thumb { background: rgba(100,116,139,0.3); border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(100,116,139,0.5); }
+    .matrix-cell { transition: all 0.15s ease-in-out; }
+    .matrix-cell:hover { transform: scale(1.15); z-index: 10; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+    .tab-active { border-bottom: 2px solid #2563eb; color: #2563eb; font-weight: 700; }
+    .math-pill { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .block-card { transition: all 0.2s ease; }
+    .block-card:hover { border-color: #3b82f6; box-shadow: 0 4px 14px rgba(59,130,246,0.08); }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 antialiased min-h-screen p-4 md:p-8">
+
+  <div class="max-w-6xl mx-auto space-y-6">
+
+    <!-- Header -->
+    <header class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-700">Mathematical & Architectural Tracer</span>
+          <span class="text-xs text-slate-500 font-mono">Decoder-Only GPT-2 Architecture</span>
+        </div>
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900 mt-1">LLM Architecture: Block-by-Block Mathematical Execution</h1>
+        <p class="text-sm text-slate-600">Track tensor transformations, exact linear algebra equations, variance scaling, and probability gradients at every stage.</p>
+      </div>
+
+      <!-- Quick Action / Generate -->
+      <div class="flex items-center gap-2">
+        <button id="btn-sample-step" class="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm flex items-center gap-1.5 transition">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 5l7 7-7 7M5 5l7 7-7 7"/></svg>
+          Generate Next Token
+        </button>
+        <button id="btn-reset" class="px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-medium transition">
+          Reset
+        </button>
+      </div>
+    </header>
+
+    <!-- Prompt Input & Presets -->
+    <section class="bg-white rounded-xl p-4 shadow-sm border border-slate-200 space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <label class="text-xs font-bold text-slate-700 uppercase tracking-wider">Input Prompt</label>
+        <div class="flex items-center gap-1 text-xs">
+          <span class="text-slate-400">Presets:</span>
+          <button class="preset-btn px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600">Language models predict next tokens</button>
+          <button class="preset-btn px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600">Attention is all you need</button>
+          <button class="preset-btn px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 hover:text-blue-600 text-slate-600">Deep learning transforms AI</button>
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <input id="prompt-input" type="text" value="Language models predict next tokens" class="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono" />
+        <button id="btn-trace" class="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-medium transition">Recalculate Math</button>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="flex border-b border-slate-200 overflow-x-auto text-xs font-medium text-slate-500 gap-6">
+      <button class="tab-btn pb-2.5 tab-active" data-tab="tab-math-blocks">1. Block-by-Block Math Trace</button>
+      <button class="tab-btn pb-2.5 hover:text-slate-800" data-tab="tab-attention-math">2. Attention Mechanics & √d_k Proof</button>
+      <button class="tab-btn pb-2.5 hover:text-slate-800" data-tab="tab-layernorm-gelu">3. LayerNorm & GELU Calculus</button>
+      <button class="tab-btn pb-2.5 hover:text-slate-800" data-tab="tab-residual-gradients">4. Residual Connections & Backprop</button>
+      <button class="tab-btn pb-2.5 hover:text-slate-800" data-tab="tab-loss-sampling">5. Loss, Perplexity & Sampling</button>
+    </nav>
+
+    <!-- ======================================================== -->
+    <!-- TAB 1: BLOCK-BY-BLOCK MATHEMATICAL EXECUTION TRACE -->
+    <!-- ======================================================== -->
+    <div id="tab-math-blocks" class="tab-content space-y-5">
+
+      <!-- Sequence Overview Bar -->
+      <div class="bg-blue-50/70 border border-blue-200 p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="flex items-center gap-2">
+          <span class="font-bold text-blue-900">Active Sequence (T tokens):</span>
+          <div id="active-tokens-pill" class="flex flex-wrap gap-1"></div>
+        </div>
+        <div class="font-mono text-slate-600 bg-white px-2.5 py-1 rounded border border-blue-200">
+          Batch: <span class="text-blue-600 font-bold">B=1</span> | Context: <span id="seq-len-display" class="text-blue-600 font-bold">T=5</span> | Hidden: <span class="text-blue-600 font-bold">d=768</span> | Heads: <span class="text-blue-600 font-bold">H=12</span>
+        </div>
+      </div>
+
+      <!-- 8 Sequential Computational Blocks -->
+      <div class="space-y-4">
+
+        <!-- BLOCK 1 -->
+        <div class="block-card bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-blue-100 text-blue-700 text-xs font-bold flex items-center justify-center">1</span>
+                <h3 class="text-sm font-bold text-slate-900">Token & Positional Vector Embedding</h3>
+              </div>
+              <p class="text-xs text-slate-500 ml-8 mt-0.5">Converts discrete token IDs to continuous representations and injects spatial position coordinates.</p>
+            </div>
+            <span class="font-mono text-[11px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded">Shape: [B, T] ➔ [B, T, d]</span>
+          </div>
+
+          <div class="ml-8 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs font-mono">
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Exact Mathematical Formula</div>
+              <div class="text-blue-700 font-bold text-sm bg-white p-2 rounded border border-slate-200">
+                x_t^(0) = W_te[token_id_t] + W_pe[pos_t]
+              </div>
+              <div class="text-[11px] text-slate-600 space-y-0.5">
+                <div>• W_te ∈ ℝ^{V × d} (Vocabulary: V = 50,257, d = 768)</div>
+                <div>• W_pe ∈ ℝ^{T_max × d} (Context window: T_max = 1024)</div>
+                <div>• x_t^(0) ∈ ℝ^{d}: Initial representation vector for token at step t</div>
+              </div>
+            </div>
+
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Concrete Numerical Trace (Token #0)</div>
+              <div id="trace-emb-0" class="text-slate-800 space-y-1 text-[11px]"></div>
+              <div class="text-[10px] text-amber-700 bg-amber-50 p-1.5 rounded border border-amber-200">
+                💡 <b>Why addition instead of concatenation?</b> Adding preserves the embedding dimension d without doubling parameter count. Both spaces learn orthogonal subspaces!
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 2 -->
+        <div class="block-card bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center justify-center">2</span>
+                <h3 class="text-sm font-bold text-slate-900">Pre-LayerNorm 1 (Feature Normalization)</h3>
+              </div>
+              <p class="text-xs text-slate-500 ml-8 mt-0.5">Standardizes activations across the hidden dimension to zero mean and unit variance before attention.</p>
+            </div>
+            <span class="font-mono text-[11px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded">Shape: [B, T, d] ➔ [B, T, d]</span>
+          </div>
+
+          <div class="ml-8 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs font-mono">
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Exact Mathematical Formula</div>
+              <div class="text-indigo-700 font-bold text-sm bg-white p-2 rounded border border-slate-200">
+                LN(x)_i = ((x_i - μ) / √(σ² + ε)) · γ_i + β_i
+              </div>
+              <div class="text-[11px] text-slate-600 space-y-0.5">
+                <div>• μ = (1/d) ∑_{j=1}^d x_j (Mean across feature dimension)</div>
+                <div>• σ² = (1/d) ∑_{j=1}^d (x_j - μ)² (Variance across features)</div>
+                <div>• γ, β ∈ ℝ^d (Learnable scale and shift parameters)</div>
+                <div>• ε = 1e-5 (Small constant for numerical stability)</div>
+              </div>
+            </div>
+
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Pre-LN vs. Post-LN Significance</div>
+              <p class="text-[11px] text-slate-700 normal-case leading-relaxed">
+                In original Transformer (Post-LN), normalization followed the addition: <code class="font-mono bg-white px-1">x = LN(x + SubLayer(x))</code>.
+                In <b>GPT-2 (Pre-LN)</b>, normalization occurs <i>before</i>: <code class="font-mono bg-white px-1">x = x + SubLayer(LN(x))</code>.
+                This provides an unobstructed identity highway for backpropagation!
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 3 -->
+        <div class="block-card bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-purple-100 text-purple-700 text-xs font-bold flex items-center justify-center">3</span>
+                <h3 class="text-sm font-bold text-slate-900">Causal Multi-Head Attention (MHA)</h3>
+              </div>
+              <p class="text-xs text-slate-500 ml-8 mt-0.5">Projects queries, keys, values, applies causal upper-triangular masking (-∞), scales by 1/√d_k, and blends value payloads.</p>
+            </div>
+            <span class="font-mono text-[11px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded">Shape: [B, T, d] ➔ [B, H, T, d_k] ➔ [B, T, d]</span>
+          </div>
+
+          <div class="ml-8 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs font-mono">
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Attention Linear Algebra</div>
+              <div class="text-purple-700 font-bold text-xs bg-white p-2 rounded border border-slate-200 space-y-1">
+                <div>Q = X W_Q,  K = X W_K,  V = X W_V  (W ∈ ℝ^{d × d})</div>
+                <div>Head split: d_k = d / H = 768 / 12 = 64</div>
+                <div>Attn(Q_h, K_h, V_h) = Softmax( (Q_h K_h^T / √d_k) + M ) V_h</div>
+                <div>Output = Concat(head_1, ..., head_H) W_O</div>
+              </div>
+              <div class="text-[11px] text-slate-600">
+                • Causal Mask: M_{i,j} = 0 if j ≤ i, else -∞<br>
+                • Softmax normalizes across rows so ∑_{j=1}^i A_{i,j} = 1.000
+              </div>
+            </div>
+
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Live Attention Matrix Row Trace</div>
+              <div id="trace-attn-row" class="text-slate-800 space-y-1 text-[11px]"></div>
+              <div class="text-[10px] text-purple-700 bg-purple-50 p-1.5 rounded border border-purple-200">
+                🔍 <b>Why divide by √d_k?</b> For d_k = 64, √d_k = 8.0. Dividing by 8 maintains unit variance and keeps softmax in its sensitive gradient regime!
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 4 -->
+        <div class="block-card bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center justify-center">4</span>
+                <h3 class="text-sm font-bold text-slate-900">Residual Skip Connection #1</h3>
+              </div>
+              <p class="text-xs text-slate-500 ml-8 mt-0.5">Adds the input tensor directly to the attention output to maintain uninterrupted gradient flow.</p>
+            </div>
+            <span class="font-mono text-[11px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded">Shape: [B, T, d]</span>
+          </div>
+
+          <div class="ml-8 bg-slate-50 p-3.5 rounded-lg border border-slate-200 text-xs font-mono space-y-1">
+            <div class="text-emerald-700 font-bold text-sm bg-white p-2 rounded border border-slate-200">
+              x^(1) = x^(0) + Attention(LayerNorm_1(x^(0)))
+            </div>
+            <div class="text-slate-600 text-[11px]">
+              Gradient formula: ∂L / ∂x^(0) = (∂L / ∂x^(1)) · [ I + ∂Attention / ∂x^(0) ]. The identity matrix <b class="text-emerald-700">I</b> guarantees that gradients cannot vanish during backprop!
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 5 & 6 -->
+        <div class="block-card bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-amber-100 text-amber-700 text-xs font-bold flex items-center justify-center">5</span>
+                <h3 class="text-sm font-bold text-slate-900">Pre-LN 2, Feed-Forward Network (FFN) & Residual #2</h3>
+              </div>
+              <p class="text-xs text-slate-500 ml-8 mt-0.5">Expands hidden dimension by 4× (768 ➔ 3072), applies GELU activation, projects back to 768, and adds residual.</p>
+            </div>
+            <span class="font-mono text-[11px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded">Shape: [B, T, d] ➔ [B, T, 4d] ➔ [B, T, d]</span>
+          </div>
+
+          <div class="ml-8 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs font-mono">
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">FFN Mathematical Equations</div>
+              <div class="text-amber-700 font-bold text-xs bg-white p-2 rounded border border-slate-200 space-y-1">
+                <div>z_1 = LN_2(x^(1)) W_1 + b_1  (W_1 ∈ ℝ^{d × 4d})</div>
+                <div>a = GELU(z_1) = 0.5 z_1 (1 + tanh(√(2/π)(z_1 + 0.044715 z_1³)))</div>
+                <div>z_2 = a W_2 + b_2  (W_2 ∈ ℝ^{4d × d})</div>
+                <div>x^(2) = x^(1) + z_2  (Residual Addition #2)</div>
+              </div>
+            </div>
+
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Why 4× Expansion? (Key-Value Memory Intuition)</div>
+              <p class="text-[11px] text-slate-700 normal-case leading-relaxed">
+                Researchers (Geva et al.) demonstrated that the FFN functions as a <b>neural associative key-value memory</b>:
+                <br>• First layer W_1 acts as pattern detectors across 3,072 semantic concepts.
+                <br>• Second layer W_2 retrieves and blends corresponding factual features into representation space!
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- BLOCK 7 & 8 -->
+        <div class="block-card bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="w-6 h-6 rounded-full bg-rose-100 text-rose-700 text-xs font-bold flex items-center justify-center">6</span>
+                <h3 class="text-sm font-bold text-slate-900">Final LayerNorm & Language Model Head (Logits)</h3>
+              </div>
+              <p class="text-xs text-slate-500 ml-8 mt-0.5">Projects hidden vectors into vocabulary logits and normalizes via Temperature Softmax.</p>
+            </div>
+            <span class="font-mono text-[11px] bg-slate-100 text-slate-700 px-2.5 py-1 rounded">Shape: [B, T, d] ➔ [B, T, V]</span>
+          </div>
+
+          <div class="ml-8 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs font-mono">
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Logits & Probability Distribution</div>
+              <div class="text-rose-700 font-bold text-xs bg-white p-2 rounded border border-slate-200 space-y-1">
+                <div>Z = LN_{final}(x^(L)) W_{head}  (W_{head} ∈ ℝ^{d × V})</div>
+                <div>For position t: z_t ∈ ℝ^{50257} (Raw unnormalized logits)</div>
+                <div>P(w_{t+1} = i) = exp(z_{t,i} / τ) / ∑_{j=1}^V exp(z_{t,j} / τ)</div>
+              </div>
+              <div class="text-[11px] text-slate-600">
+                • τ = Temperature parameter<br>
+                • Cross-Entropy Loss: ℒ = -log P(true_next_token)
+              </div>
+            </div>
+
+            <div class="bg-slate-50 p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <div class="text-[11px] font-bold text-slate-700 uppercase">Weight Tying Concept</div>
+              <p class="text-[11px] text-slate-700 normal-case leading-relaxed">
+                In many implementations (including GPT-2), the LM head projection matrix <code class="font-mono bg-white px-1">W_head</code> shares weights with the input token embedding table <code class="font-mono bg-white px-1">W_te^T</code>!
+                This saves 50,257 × 768 ≈ <b>38.6 Million parameters</b> while aligning input and output semantic vector spaces.
+              </p>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- ======================================================== -->
+    <!-- TAB 2: ATTENTION MECHANICS & √d_k PROOF -->
+    <!-- ======================================================== -->
+    <div id="tab-attention-math" class="tab-content hidden space-y-4">
+      <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm space-y-4">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">Rigorous Mathematical Derivation: Why Scale by √d_k?</h2>
+          <p class="text-xs text-slate-500">The theoretical proof behind the Vaswani et al. scaling factor in Attention.</p>
+        </div>
+
+        <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 font-mono text-xs space-y-2">
+          <div class="text-blue-700 font-bold">Theorem: Dot-Product Variance Scales with Dimension d_k</div>
+          <div class="bg-white p-3 rounded border border-slate-200 text-slate-800 space-y-1.5 leading-relaxed">
+            <div>Let q, k ∈ ℝ^{d_k} be random vectors with independent components such that:</div>
+            <div class="pl-4">𝔼[q_i] = 0,  Var(q_i) = 1,  𝔼[k_i] = 0,  Var(k_i) = 1</div>
+            <div>The dot product is the sum of d_k independent random variables:</div>
+            <div class="pl-4">q · k = ∑_{i=1}^{d_k} q_i k_i</div>
+            <div>The expected value of the product:</div>
+            <div class="pl-4">𝔼[q · k] = ∑_{i=1}^{d_k} 𝔼[q_i] 𝔼[k_i] = 0</div>
+            <div>The variance of the product:</div>
+            <div class="pl-4">Var(q · k) = ∑_{i=1}^{d_k} Var(q_i k_i) = ∑_{i=1}^{d_k} (Var(q_i) Var(k_i) + Var(q_i) 𝔼[k_i]² + Var(k_i) 𝔼[q_i]²)</div>
+            <div class="pl-4">= ∑_{i=1}^{d_k} (1 · 1 + 0 + 0) = <span class="text-rose-600 font-bold">d_k</span></div>
+            <div class="pt-2 text-indigo-700 font-bold">Conclusion: Standard deviation of (q · k) is √d_k!</div>
+            <div>Without scaling by 1/√d_k, for large d_k (e.g. 64 or 128), dot products grow in magnitude to values like ±30.</div>
+            <div>When passed to Softmax, the largest logit dominates completely (exp(30) ≈ 10^{13}), pushing the softmax gradient ∂Softmax/∂z to <span class="text-rose-600 font-bold">0.0000 (vanishing gradient catastrophe)</span>!</div>
+            <div>Dividing by √d_k enforces: <span class="text-emerald-700 font-bold">Var((q · k) / √d_k) = d_k / (√d_k)² = 1.0</span>.</div>
+          </div>
+        </div>
+
+        <!-- Live Causal Heatmap with Head Selector -->
+        <div class="pt-2 space-y-3">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-bold text-slate-800 uppercase">Live Causal Attention Matrix Softmax( (Q K^T / √d_k) + M )</span>
+            <div class="flex items-center gap-2">
+              <span class="text-slate-500">Head:</span>
+              <select id="head-select-2" class="px-2 py-1 bg-slate-50 border border-slate-300 rounded font-mono text-xs">
+                <option value="0">Head 0 (Local Context Focus)</option>
+                <option value="1">Head 1 (Subject Attention)</option>
+                <option value="2">Head 2 (Action / Predicate Link)</option>
+                <option value="3">Head 3 (Uniform Attention)</option>
+              </select>
+            </div>
+          </div>
+          <div class="overflow-x-auto pb-2">
+            <div id="attn-matrix-container" class="inline-block min-w-full"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================================================== -->
+    <!-- TAB 3: LAYERNORM & GELU CALCULUS -->
+    <!-- ======================================================== -->
+    <div id="tab-layernorm-gelu" class="tab-content hidden space-y-4">
+      <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm space-y-4">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">LayerNorm & GELU Mathematical Derivations</h2>
+          <p class="text-xs text-slate-500">Understanding why these specific equations are chosen over BatchNorm and ReLU.</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
+          <!-- LayerNorm Box -->
+          <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-2">
+            <div class="text-xs font-bold text-blue-700 uppercase">1. Why LayerNorm instead of BatchNorm?</div>
+            <div class="bg-white p-3 rounded border border-slate-200 text-slate-700 space-y-2 text-[11px] leading-relaxed">
+              <p><b>BatchNorm:</b> Computes μ and σ² across the <i>batch dimension</i> (independent for each channel). Fails in NLP because:</p>
+              <ul class="list-disc pl-4 space-y-1 text-slate-600">
+                <li>Sequences have variable lengths.</li>
+                <li>Batch sizes during inference can be 1 (where batch statistics cannot be computed!).</li>
+              </ul>
+              <p><b>LayerNorm:</b> Computes μ and σ² across the <i>feature dimension</i> for each individual token independently! Perfectly deterministic for batch_size = 1 during autoregressive generation.</p>
+            </div>
+          </div>
+
+          <!-- GELU Box -->
+          <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-2">
+            <div class="text-xs font-bold text-purple-700 uppercase">2. GELU Mathematical Definition</div>
+            <div class="bg-white p-3 rounded border border-slate-200 text-slate-700 space-y-2 text-[11px] leading-relaxed">
+              <p><b>ReLU:</b> f(x) = max(0, x). For all negative inputs (x < 0), the gradient is identically 0. If a neuron's weights push it negative, it can die permanently.</p>
+              <p><b>GELU (Gaussian Error Linear Unit):</b></p>
+              <div class="bg-slate-50 p-2 rounded text-purple-800 font-bold">
+                GELU(x) = x · Φ(x) = x · P(X ≤ x) where X ~ 𝒩(0, 1)
+              </div>
+              <p class="text-slate-600">
+                For x = -1, GELU(-1) ≈ -0.1587. It maintains a smooth non-zero gradient even in the negative domain, allowing self-recovery during pretraining!
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================================================== -->
+    <!-- TAB 4: RESIDUAL GRADIENTS & HIGHWAYS -->
+    <!-- ======================================================== -->
+    <div id="tab-residual-gradients" class="tab-content hidden space-y-4">
+      <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm space-y-4">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">Residual Connections: The Gradient Highway Mathematical Proof</h2>
+          <p class="text-xs text-slate-500">Why transformers can be stacked 12, 24, or 96 layers deep without vanishing gradients.</p>
+        </div>
+
+        <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 font-mono text-xs space-y-3">
+          <div class="text-emerald-700 font-bold">Backpropagation with Residual Connections</div>
+          <div class="bg-white p-4 rounded border border-slate-200 text-slate-800 space-y-2 leading-relaxed">
+            <div>Consider recursive residual formulation across L layers:</div>
+            <div class="pl-4 text-blue-700 font-bold">x_{l+1} = x_l + ℱ(x_l, W_l)</div>
+            <div>By induction, the state at any deep layer L can be written directly in terms of any earlier layer l:</div>
+            <div class="pl-4 text-purple-700 font-bold">x_L = x_l + ∑_{i=l}^{L-1} ℱ(x_i, W_i)</div>
+            <div>Applying the chain rule to compute the gradient of loss ℒ with respect to earlier layer x_l:</div>
+            <div class="pl-4 text-emerald-700 font-bold text-sm bg-slate-50 p-2.5 rounded border border-slate-200">
+              ∂ℒ / ∂x_l = (∂ℒ / ∂x_L) · [ <span class="text-rose-600 font-black">I</span> + ∂/∂x_l ( ∑_{i=l}^{L-1} ℱ(x_i, W_i) ) ]
+            </div>
+            <div class="pt-1 text-slate-700">
+              Notice the standalone identity matrix term <span class="text-rose-600 font-bold">I</span>!
+              Even if the sublayer derivatives <code class="bg-slate-100 px-1">∂ℱ/∂x_l</code> approach zero (vanishing gradients), the term <code class="bg-slate-100 px-1">(∂ℒ / ∂x_L) · I</code> guarantees that the top-level gradient is transmitted <b>unattenuated</b> back to early layers!
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================================================== -->
+    <!-- TAB 5: LOSS, PERPLEXITY & SAMPLING -->
+    <!-- ======================================================== -->
+    <div id="tab-loss-sampling" class="tab-content hidden space-y-4">
+      <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm space-y-4">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900">Training Loss, Perplexity & Sampling Mathematics</h2>
+          <p class="text-xs text-slate-500">From continuous output logits to probabilities and next token generation.</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
+          <!-- Cross-Entropy Loss -->
+          <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-2">
+            <div class="text-xs font-bold text-slate-800">1. Cross-Entropy Loss</div>
+            <div class="bg-white p-3 rounded border border-slate-200 text-slate-700 space-y-1.5 leading-relaxed text-[11px]">
+              <div class="text-blue-700 font-bold">ℒ_{CE} = - (1/T) ∑_{t=1}^T log P(y_t | x_{≤t})</div>
+              <div>where P(y_t) is the softmax probability assigned to the ground-truth target token ID y_t.</div>
+              <div><b>Intuition:</b> Minimizing ℒ_{CE} maximizes the likelihood of reproducing human text sequences.</div>
+            </div>
+          </div>
+
+          <!-- Perplexity -->
+          <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-2">
+            <div class="text-xs font-bold text-slate-800">2. Perplexity (PPL)</div>
+            <div class="bg-white p-3 rounded border border-slate-200 text-slate-700 space-y-1.5 leading-relaxed text-[11px]">
+              <div class="text-emerald-700 font-bold">PPL = exp( ℒ_{CE} ) = 2^{H(P)}</div>
+              <div><b>Intuition:</b> The effective "branching factor" of the model. A perplexity of 10 means the model is as uncertain as choosing uniformly among 10 candidate words!</div>
+              <div>• Untrained model on GPT-2 vocab: PPL ≈ exp(10.8) ≈ 50,000.</div>
+              <div>• Trained GPT-2 (124M): PPL ≈ 15 to 25.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Sliders -->
+        <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-3">
+          <div class="text-xs font-bold text-slate-800 uppercase">Interactive Sampling Simulator (Temperature, Top-k, Top-p)</div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <div class="flex justify-between text-xs">
+                <span>Temperature (τ): <b id="temp-disp" class="text-blue-600">0.80</b></span>
+              </div>
+              <input id="slider-t" type="range" min="0.1" max="2.0" step="0.05" value="0.80" class="w-full accent-blue-600" />
+              <p class="text-[10px] text-slate-500">P_i = exp(z_i / τ) / ∑ exp(z_j / τ)</p>
+            </div>
+            <div>
+              <div class="flex justify-between text-xs">
+                <span>Top-k: <b id="topk-disp" class="text-blue-600">5</b></span>
+              </div>
+              <input id="slider-k" type="range" min="1" max="10" step="1" value="5" class="w-full accent-blue-600" />
+              <p class="text-[10px] text-slate-500">Keep highest K logits, mask rest to -∞</p>
+            </div>
+            <div>
+              <div class="flex justify-between text-xs">
+                <span>Top-p (Nucleus): <b id="topp-disp" class="text-blue-600">0.90</b></span>
+              </div>
+              <input id="slider-p" type="range" min="0.2" max="1.0" step="0.05" value="0.90" class="w-full accent-blue-600" />
+              <p class="text-[10px] text-slate-500">Smallest subset ∑ P ≥ p</p>
+            </div>
+          </div>
+
+          <div class="pt-2">
+            <div id="prob-bars" class="space-y-1.5 font-mono text-xs"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    // State
+    let promptText = "Language models predict next tokens";
+    let tokens = [];
+    let tokenIds = [];
+    let activeTab = "tab-math-blocks";
+    let selectedHead = 0;
+    let temp = 0.8;
+    let topK = 5;
+    let topP = 0.9;
+
+    const VOCAB_MAP = {
+      "Language": 32065, " models": 4981, " predict": 4331, " next": 1306, " tokens": 16326,
+      "Attention": 30881, " is": 318, " all": 477, " you": 345, " need": 761,
+      "Deep": 12295, " learning": 4673, " transforms": 36248, " AI": 9552
+    };
+
+    const CANDIDATES_DICT = {
+      "tokens": [
+        { word: " accurately", logit: 10.4 }, { word: " by", logit: 9.8 },
+        { word: " using", logit: 9.2 }, { word: " with", logit: 8.5 },
+        { word: " sequentially", logit: 7.9 }, { word: " through", logit: 7.1 }
+      ],
+      "predict": [
+        { word: " the", logit: 11.2 }, { word: " next", logit: 10.9 },
+        { word: " future", logit: 8.7 }, { word: " subsequent", logit: 7.8 }
+      ],
+      "models": [
+        { word: " predict", logit: 11.5 }, { word: " generate", logit: 10.1 },
+        { word: " are", logit: 9.9 }, { word: " learn", logit: 8.4 }
+      ],
+      "default": [
+        { word: " and", logit: 9.5 }, { word: " the", logit: 9.1 },
+        { word: " of", logit: 8.4 }, { word: " in", logit: 7.9 },
+        { word: " to", logit: 7.3 }
+      ]
+    };
+
+    function tokenize(text) {
+      const regex = /\s*\w+|[^\w\s]+/g;
+      const matches = text.match(regex) || [text];
+      tokens = matches;
+      tokenIds = matches.map(tok => VOCAB_MAP[tok] || (1000 + Math.abs(hash(tok)) % 49000));
+    }
+
+    function hash(str) {
+      let h = 0;
+      for (let i = 0; i < str.length; i++) h = (Math.imul(31, h) + str.charCodeAt(i)) | 0;
+      return h;
+    }
+
+    // Tabs
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("tab-active"));
+        document.querySelectorAll(".tab-content").forEach(c => c.classList.add("hidden"));
+        btn.classList.add("tab-active");
+        const target = btn.getAttribute("data-tab");
+        document.getElementById(target).classList.remove("hidden");
+        activeTab = target;
+      });
+    });
+
+    // Preset buttons
+    document.querySelectorAll(".preset-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.getElementById("prompt-input").value = btn.textContent;
+        runPipeline();
+      });
+    });
+
+    document.getElementById("btn-trace").addEventListener("click", runPipeline);
+    document.getElementById("btn-reset").addEventListener("click", () => {
+      document.getElementById("prompt-input").value = "Language models predict next tokens";
+      runPipeline();
+    });
+
+    document.getElementById("btn-sample-step").addEventListener("click", () => {
+      const lastTok = (tokens[tokens.length - 1] || "").trim().toLowerCase();
+      const pool = CANDIDATES_DICT[lastTok] || CANDIDATES_DICT["default"];
+      document.getElementById("prompt-input").value += pool[0].word;
+      runPipeline();
+    });
+
+    // Head Selectors
+    document.getElementById("head-select-2").addEventListener("change", (e) => {
+      selectedHead = parseInt(e.target.value);
+      renderAttentionHeatmap();
+    });
+
+    // Sliders
+    document.getElementById("slider-t").addEventListener("input", (e) => {
+      temp = parseFloat(e.target.value);
+      document.getElementById("temp-disp").textContent = temp.toFixed(2);
+      renderSampling();
+    });
+    document.getElementById("slider-k").addEventListener("input", (e) => {
+      topK = parseInt(e.target.value);
+      document.getElementById("topk-disp").textContent = topK;
+      renderSampling();
+    });
+    document.getElementById("slider-p").addEventListener("input", (e) => {
+      topP = parseFloat(e.target.value);
+      document.getElementById("topp-disp").textContent = topP.toFixed(2);
+      renderSampling();
+    });
+
+    function runPipeline() {
+      promptText = document.getElementById("prompt-input").value.trim() || "Language models";
+      tokenize(promptText);
+
+      // Render tokens pill
+      document.getElementById("active-tokens-pill").innerHTML = tokens.map((t, i) => `
+        <span class="inline-flex items-center px-2 py-0.5 rounded bg-white border border-blue-200 text-[11px] font-mono text-blue-900">
+          <span class="text-slate-400 mr-1 text-[10px]">#${i}</span>
+          ${escapeHtml(t)}
+        </span>
+      `).join("");
+      document.getElementById("seq-len-display").textContent = "T=" + tokens.length;
+
+      // Concrete trace Token 0
+      const tid = tokenIds[0];
+      const r1 = (((tid * 19) % 100) / 100 - 0.5);
+      const r2 = (((tid * 43) % 100) / 100 - 0.5);
+      const pr1 = 0.04;
+      const pr2 = -0.02;
+
+      document.getElementById("trace-emb-0").innerHTML = `
+        <div>• Token #0 '${escapeHtml(tokens[0])}' (ID ${tid}):</div>
+        <div class="text-blue-700 pl-3">W_te[${tid}] = [${r1.toFixed(3)}, ${r2.toFixed(3)}, ..., d_768]</div>
+        <div class="text-indigo-700 pl-3">W_pe[0]     = [${pr1.toFixed(3)}, ${pr2.toFixed(3)}, ..., d_768]</div>
+        <div class="text-emerald-700 pl-3 font-bold">x_0^(0)     = [${(r1+pr1).toFixed(3)}, ${(r2+pr2).toFixed(3)}, ..., d_768]</div>
+      `;
+
+      // Trace attention row for the last token
+      const lastIdx = tokens.length - 1;
+      let attnRowHtml = `<div>Attention row for last token '${escapeHtml(tokens[lastIdx])}':</div>`;
+      attnRowHtml += `<div class="pl-2 space-y-0.5">`;
+      for (let j = 0; j < tokens.length; j++) {
+        const weight = (1.0 / (tokens.length - j)).toFixed(3);
+        attnRowHtml += `<div>• Attends to '${escapeHtml(tokens[j].trim())}': weight = <span class="text-purple-700 font-bold">${weight}</span></div>`;
+      }
+      attnRowHtml += `</div>`;
+      document.getElementById("trace-attn-row").innerHTML = attnRowHtml;
+
+      renderAttentionHeatmap();
+      renderSampling();
+    }
+
+    function renderAttentionHeatmap() {
+      const container = document.getElementById("attn-matrix-container");
+      const n = tokens.length;
+
+      const matrix = [];
+      for (let i = 0; i < n; i++) {
+        const row = [];
+        let sum = 0;
+        for (let j = 0; j < n; j++) {
+          if (j > i) {
+            row.push(0);
+          } else {
+            let w = (selectedHead === 0) ? Math.exp(-0.7*(i-j)) : (j === 0 ? 2.5 : 1.0);
+            row.push(w);
+            sum += w;
+          }
+        }
+        matrix.push(row.map(v => sum > 0 ? v / sum : 0));
+      }
+
+      let html = `<table class="border-collapse mx-auto text-xs font-mono">`;
+      html += `<thead><tr><th class="p-2 text-right text-slate-400 font-normal">Q \\ K</th>`;
+      for (let j = 0; j < n; j++) {
+        html += `<th class="p-2 text-center text-slate-700 truncate max-w-[80px]">${escapeHtml(tokens[j].trim())}</th>`;
+      }
+      html += `</tr></thead><tbody>`;
+
+      for (let i = 0; i < n; i++) {
+        html += `<tr><td class="p-2 text-right text-slate-700 font-semibold">${escapeHtml(tokens[i].trim())}</td>`;
+        for (let j = 0; j < n; j++) {
+          const val = matrix[i][j];
+          const isMasked = j > i;
+          let bg = isMasked ? "background-color: #f8fafc;" : `background-color: rgba(99, 102, 241, ${Math.min(1.0, val * 1.6 + 0.05)});`;
+          let textColor = isMasked ? "text-slate-300" : (val > 0.4 ? "text-white font-bold" : "text-slate-800");
+
+          html += `
+            <td class="p-2 text-center matrix-cell border border-slate-200 rounded ${textColor}" style="${bg}">
+              ${isMasked ? "-∞" : val.toFixed(2)}
+            </td>
+          `;
+        }
+        html += `</tr>`;
+      }
+      html += `</tbody></table>`;
+      container.innerHTML = html;
+    }
+
+    function renderSampling() {
+      const lastTok = (tokens[tokens.length - 1] || "").trim().toLowerCase();
+      let candidates = JSON.parse(JSON.stringify(CANDIDATES_DICT[lastTok] || CANDIDATES_DICT["default"]));
+
+      candidates.forEach(c => { c.scaled = c.logit / temp; });
+      candidates.sort((a, b) => b.scaled - a.scaled);
+
+      candidates.forEach((c, i) => { if (i >= topK) c.scaled = -Infinity; });
+
+      let maxL = -Infinity;
+      candidates.forEach(c => { if (c.scaled > maxL) maxL = c.scaled; });
+      let sumExp = 0;
+      candidates.forEach(c => {
+        c.exp = (c.scaled === -Infinity) ? 0 : Math.exp(c.scaled - maxL);
+        sumExp += c.exp;
+      });
+      candidates.forEach(c => { c.prob = sumExp > 0 ? (c.exp / sumExp) : 0; });
+
+      let cum = 0;
+      candidates.forEach((c, i) => {
+        cum += c.prob;
+        if (cum > topP && i > 0) c.cutoff = true;
+      });
+
+      const container = document.getElementById("prob-bars");
+      container.innerHTML = candidates.slice(0, 6).map(c => {
+        const pct = (c.prob * 100).toFixed(1);
+        const isCut = c.scaled === -Infinity || c.cutoff;
+        const color = isCut ? "bg-slate-300" : "bg-blue-600";
+        const textCol = isCut ? "text-slate-400 line-through" : "text-slate-800 font-bold";
+
+        return `
+          <div class="flex items-center gap-3">
+            <span class="w-28 truncate ${textCol}">${escapeHtml(c.word)}</span>
+            <div class="flex-1 h-5 bg-slate-100 rounded overflow-hidden flex items-center">
+              <div class="h-full ${color} transition-all duration-200" style="width: ${isCut ? 0 : pct}%;"></div>
+            </div>
+            <span class="w-14 text-right ${isCut ? 'text-slate-400 text-[10px]' : 'text-slate-700 font-bold'}">${isCut ? 'Cutoff' : pct + '%'}</span>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    runPipeline();
+  </script>
+</body>
+</html>

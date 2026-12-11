@@ -1,0 +1,4 @@
+{"id": "vedant3khot/medical-gpt2-adapt", "title": "medical-gpt2-adapt", "code_file": "run.py",
+ "language": "python", "kernel_type": "script", "is_private": true,
+ "enable_gpu": true, "enable_internet": true,
+ "dataset_sources": ["vedant3khot/llm-medical"], "competition_sources": [], "kernel_sources": []}

@@ -1,0 +1,10 @@
+torch>=2.0.0
+tiktoken
+transformers
+numpy>=1.20.0
+matplotlib>=3.5.0
+tqdm>=4.60.0
+requests>=2.28.0
+jupyter>=1.0.0
+flask
+kaggle

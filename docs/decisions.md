@@ -1,0 +1,16 @@
+# Decision log
+
+| # | Decision | Why | Alternatives rejected |
+|---|---|---|---|
+| D1 | **Continued pretraining** of pretrained GPT-2 (not from scratch) | Pretraining from scratch needs billions of tokens and GPU-weeks. Continued pretraining reuses `train_model` with no new training code | Training from scratch; instruction tuning first |
+| D2 | **Medical (PubMed)** as the first domain | Free API, plenty of clean text, the effect is easy to measure | Legal, code docs, own corpus |
+| D3 | **Kaggle** for training, not Colab | 30 GPU hours a week with a known quota, runs continue in the background ("Save & Run All"), outputs are kept | Colab (unclear limits, disconnects), local (no strong GPU, low RAM) |
+| D4 | Drive Kaggle through the **CLI** (`kernels push`) with code uploaded as a private **dataset** | `kernels push` uploads only one file, so the `llm_core/` folder has to go up as a dataset | Uploading the notebook by hand |
+| D5 | Hold out **2015 abstracts** as the unseen test set | Validation from the same batch overstated the gain (−34% vs −12% real) | Same-distribution val only |
+| D6 | **Spread data across 2000–2024**, `medline[sb]` filter | Fixes the narrow slice from one search. The MEDLINE filter avoids book chapters that the parser skipped | More abstracts from the same search |
+| D7 | **1 epoch, lr 2e-5** | Less forgetting (+44% → +23%) | 2 epochs, lr 5e-5 |
+| D8 | Run evaluation **on Kaggle** | The local PC hits low memory, and Claude Code stopped jobs | Local evaluation |
+| D9 | Validate medical first, **then** build the multi-domain pipeline | Prove the approach works before generalizing it | Build the pipeline first |
+| D10 | **No implementation without the user's explicit go-ahead** (from 2026-12-11) | The user wants to understand and decide first | – |
+| D11 | Pipeline design: one config per domain, plug-in data sources, LoRA per domain, forgetting check (see [brainstorming.md](brainstorming.md)) | Each new domain should need a config, not new code | A full model copy per domain; one model trained on domains in sequence |
+| D12 | Kept `LLMs-from-scratch-main/` when cleaning up | It has near-duplicate removal, LoRA and Qwen3 code to reuse | – |
