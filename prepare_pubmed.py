@@ -1,5 +1,5 @@
 """Download PubMed abstracts (NCBI E-utilities, stdlib only) into data/medical/{train,val}.txt."""
-import argparse, json, random, time, urllib.parse, urllib.request
+import argparse, http.client, json, random, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -8,8 +8,15 @@ EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 
 def get(endpoint, **params):
     url = EUTILS + endpoint + "?" + urllib.parse.urlencode(params)
-    with urllib.request.urlopen(url, timeout=60) as r:
-        return r.read()
+    for attempt in range(5):  # NCBI sometimes drops connections mid-response; retry with backoff
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return r.read()
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == 4:
+                raise
+            print(f"retry {attempt + 1} after {type(e).__name__}")
+            time.sleep(2 ** attempt)
 
 
 def main():
