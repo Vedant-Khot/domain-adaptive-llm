@@ -7,5 +7,5 @@ COPY --chown=user . .
 USER user
 ENV HOST=0.0.0.0 PORT=7860
 EXPOSE 7860
-# model + abstracts live in a private HF repo (too big for git); HF_TOKEN is a Space secret
-CMD python space/fetch_assets.py && python web/app.py
+# v5 checkpoint + abstracts are uploaded into the private Space repo itself (Git LFS)
+CMD ["python", "web/app.py"]
