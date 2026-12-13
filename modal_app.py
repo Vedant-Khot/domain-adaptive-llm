@@ -19,6 +19,7 @@ image = (
     .add_local_dir("web", f"{APP_DIR}/web")
     .add_local_dir("docs", f"{APP_DIR}/docs")
     .add_local_file("results.json", f"{APP_DIR}/results.json")
+    .add_local_file("prepare_pubmed.py", f"{APP_DIR}/prepare_pubmed.py")  # PubMed check on the New domain page
 )
 app = modal.App("domain-adaptive-llm", image=image)
 assets = modal.Volume.from_name("medical-v5-assets")  # abstracts for search (+ v5 checkpoint, unused by Ask now)
