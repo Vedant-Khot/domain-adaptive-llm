@@ -16,3 +16,5 @@
 | D12 | Kept `LLMs-from-scratch-main/` when cleaning up | It has near-duplicate removal, LoRA and Qwen3 code to reuse | – |
 | D13 | **Proposed** (not decided): base Qwen3-0.6B + LoRA + RAG | Qwen3 can use retrieved context and knows more medicine; LoRA protects English and supports many domains; RAG gives correct, current facts without retraining | Keep GPT-2 124M; full fine-tuning; training only, without retrieval |
 | D14 | **Proposed:** automate recipe choice with rules + 2-candidate experiments | Writes down our reasoning and backs it with evidence; keeps GPU use low | Manual choice each time; large hyperparameter search |
+| D15 | **Proposed:** LLM reviewer: Mistral API primary, xAI Grok fallback; answer judging first | Fact accuracy can't be measured by perplexity; a second provider gives availability and a bias cross-check | Rules/metrics only; human review only |
+| D16 | **Proposed:** Flask web interface (Ask, New domain, Runs, Results) | Flask already used in the repo; no frontend framework needed for 4 pages | React/Next.js; CLI only |

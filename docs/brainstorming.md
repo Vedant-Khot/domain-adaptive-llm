@@ -202,3 +202,44 @@ data: Q&A pairs + abstracts  lr: 2e-4  epochs: 1
 3. Try 2 candidates and pick automatically
 
 To agree on first: the requirements form fields, and pass/fail targets (proposed: general ppl rise under 10%, fact accuracy ≥ 80%, grammar ≥ 7/8).
+
+## 7. LLM reviewer (Mistral API, Grok fallback)
+
+An outside model reviews what rules and metrics can't judge.
+
+```
+REQUIREMENTS → DECIDE → [REVIEW recipe] → TRAIN → EVALUATE → [REVIEW results + judge answers] → PICK → REGISTER
+```
+
+| Review point | Job | Output |
+|---|---|---|
+| 1. Recipe review | Flag bad combinations (e.g. RAG with GPT-2) | approve / change + reason |
+| **2. Answer judging (first)** | Score model answers against references: correct / partly / wrong / hallucinated | Fact accuracy %, the missing metric |
+| 3. Results review | Does the conclusion follow from the metrics and samples? | Verdict + next experiment |
+| 4. Docs check (optional) | Do `docs/experiments/vN.md` numbers match the logs? | Mismatches |
+
+| | Primary | Fallback |
+|---|---|---|
+| Provider | Mistral API | xAI Grok API |
+| When | Always first | Timeout, rate limit, 5xx, unusable output |
+| Key | `MISTRAL_API_KEY` env var | `XAI_API_KEY` env var |
+| Call | `requests` POST (no new SDK) | Same, OpenAI-compatible |
+
+Rules: JSON output; **advisor, not boss** (hard targets stay in code; the reviewer can flag or block, never override a failed metric); cross-check a sample of judgments with the fallback model to detect judge bias; log every review; keys only in env vars or an ignored `.env`; send only public data. Private-domain data needs a separate decision.
+
+## 8. Web interface
+
+Reuse **Flask** (already used by `Implementation/app.py`): one server, plain HTML pages, no frontend framework.
+
+| Page | What the user does |
+|---|---|
+| **Ask** | Ask a domain question → answer + source abstracts (RAG) + reviewer verdict (optional) |
+| **New domain** | Fill the requirements form → see the rule-chosen recipe + reviewer comments → approve → launch the Kaggle run |
+| **Runs** | Status of Kaggle runs (queued / running / done / error), log excerpts |
+| **Results** | Table of all versions (ppl, forgetting, grammar, fact accuracy), link to each `vN` page, base vs adapted samples |
+
+Constraints:
+- **Serving the model:** Kaggle can't host a live web app. The Ask page runs the model on the local PC (Qwen3-0.6B on CPU is a few seconds per answer; this PC runs low on memory) or on a rented GPU/Space later.
+- **Training stays on Kaggle**, launched from the UI through the existing CLI flow.
+- **Secrets** (Kaggle, Mistral, xAI keys) stay server-side in env vars, never sent to the browser.
+- **Single user, local** at first: no login. Exposing it on the internet would need auth.
