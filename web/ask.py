@@ -7,7 +7,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # so llm_core imports work when run as web/app.py
 CORPUS = [ROOT / "kaggle_out_v5/data/medical/train.txt", ROOT / "kaggle_out_v5/data/medical/val.txt"]
-CKPT = ROOT / "kaggle_out_v5/checkpoints/medical-gpt2.pt"
 
 
 def tokenize(text):
@@ -42,25 +41,35 @@ def index():
     return BM25(docs)
 
 
+MODEL_ID = "Qwen/Qwen3-0.6B"
+
+
 @lru_cache(maxsize=1)
 def model():
-    import torch
-    from llm_core.model import GPTModel, GPT_CONFIG_124M
-    from llm_core.data import get_bpe_tokenizer
-    m = GPTModel({**GPT_CONFIG_124M, "qkv_bias": True, "drop_rate": 0.0})
-    m.load_state_dict(torch.load(CKPT, map_location="cpu"))  # full fine-tuned weights, no HF download needed
-    return m.eval(), get_bpe_tokenizer()
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    tok = AutoTokenizer.from_pretrained(MODEL_ID)
+    m = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype="float32")  # float32: safest on CPU, ~2.4 GB
+    return m.eval(), tok
 
 
 def answer(question, sources):
     import torch
-    from llm_core.generate import generate_text_sampling
     m, tok = model()
-    # shortcut: GPT-2 continues text rather than following context; swap in Qwen3 + LoRA when built
-    context = tok.decode(tok.encode(sources[0])[:600]) if sources else ""
-    prompt = f"{context}\n\nQuestion: {question}\nAnswer:"
-    ids = torch.tensor([tok.encode(prompt)])
-    torch.manual_seed(0)
-    out = generate_text_sampling(m, ids, 60, 1024, temperature=0.7, top_k=40)
-    text = tok.decode(out[0, ids.shape[1]:].tolist())
-    return re.split(r"<\|endoftext\|>|\n\n|Question:", text)[0].strip()
+    numbered = "\n\n".join(f"[{i}] {s[:1500]}" for i, s in enumerate(sources, 1))
+    messages = [
+        {"role": "system", "content": "You are a careful medical assistant. Answer briefly in plain English. "
+         "Use the numbered PubMed abstracts when relevant and cite them like [1]. If they don't cover the question, "
+         "answer from general medical knowledge and say so. Do not list or describe the abstracts. Not medical advice."},
+        {"role": "user", "content": f"Abstracts:\n{numbered or '(none found)'}\n\nQuestion: {question}"},
+    ]
+    prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    ids = tok(prompt, return_tensors="pt")
+    with torch.no_grad():
+        out = m.generate(**ids, max_new_tokens=200, do_sample=False)
+    text = tok.decode(out[0, ids["input_ids"].shape[1]:], skip_special_tokens=True)
+    return strip_source_notes(text)
+
+
+def strip_source_notes(text):
+    # 0.6B ignores "don't list the abstracts" and writes "[1] <title>. No relevant information." lines
+    return "\n".join(l for l in text.splitlines() if not re.match(r"\s*\[\d+\].*no relevant information", l, re.I)).strip()

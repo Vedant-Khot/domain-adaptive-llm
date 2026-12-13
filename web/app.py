@@ -58,8 +58,8 @@ ASK = """
  <input id="q" name="q" value="{{ q }}" maxlength="300" required style="width:70%;padding:.4rem">
  <button type="submit" style="padding:.4rem .8rem">Ask</button>
 </form>
-<p class="muted">Model: v5 GPT-2 (124M), medical-adapted. Search: BM25 over 19,876 PubMed abstracts.
-The model is small and often wrong. Rely on the sources, not the answer.</p>
+<p class="muted">Model: Qwen3-0.6B (base, not yet adapted). Search: BM25 over 19,876 PubMed abstracts.
+Small model: check the sources. Not medical advice.</p>
 {% if q %}
  <h2>Answer</h2><p>{{ a or '(no answer)' }}</p>
  <h2>Sources</h2>

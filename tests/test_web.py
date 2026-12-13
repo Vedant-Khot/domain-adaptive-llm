@@ -44,3 +44,9 @@ def test_password_required_when_set(monkeypatch):
     assert client.get("/", headers={"Authorization": f"Basic {bad}"}).status_code == 401
     good = base64.b64encode(b"u:s3cret").decode()
     assert client.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200
+
+
+def test_strip_source_notes():
+    import ask
+    raw = "[1] Some title. No relevant information.\n[2] Other. No relevant information.\n\nThroat burning suggests reflux [3]."
+    assert ask.strip_source_notes(raw) == "Throat burning suggests reflux [3]."
