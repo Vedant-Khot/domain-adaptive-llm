@@ -20,3 +20,4 @@
 | D16 | **Proposed:** Flask web interface (Ask, New domain, Runs, Results) | Flask already used in the repo; no frontend framework needed for 4 pages | React/Next.js; CLI only |
 | D17 | Reviewer fallback is **Groq** (`openai/gpt-oss-120b`), not xAI Grok | The provided key was a Groq key (`gsk_`); Groq is fast, OpenAI-compatible and works | xAI Grok (needs a separate xAI key) |
 | D18 | Phase 3 test set = **MedQuAD** Q&A for the disease; training = **PubMed only** | Different sources, so test answers can't leak into training; reference answers come from NIH | Mistral-written test questions (not available yet) |
+| D19 | Reviewer order: **Groq first, Mistral fallback** (user's choice, 2026-12-13) | Groq works now and is fast; Mistral needs an API plan | Mistral first |

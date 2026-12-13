@@ -1,10 +1,10 @@
-"""LLM reviewer: Mistral first, Groq fallback. Returns parsed JSON. Advisor only: hard rules stay in code."""
+"""LLM reviewer: Groq first, Mistral fallback. Returns parsed JSON. Advisor only: hard rules stay in code."""
 import json, os, urllib.request
 from pathlib import Path
 
 PROVIDERS = [  # (name, url, key env var, model); both use the OpenAI-style chat format
-    ("mistral", "https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY", "mistral-medium-latest"),
     ("groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-120b"),
+    ("mistral", "https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY", "mistral-medium-latest"),
 ]
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 

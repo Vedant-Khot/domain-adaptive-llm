@@ -83,7 +83,7 @@ def test_new_domain_rejects_bad_input():
     assert client.post("/new/approve", data={"job": "../results"}).status_code == 404
 
 
-def test_reviewer_falls_back_to_groq(monkeypatch):
+def test_reviewer_falls_back_to_mistral(monkeypatch):
     import io, json, llm
     monkeypatch.setenv("MISTRAL_API_KEY", "m"); monkeypatch.setenv("GROQ_API_KEY", "g")
     monkeypatch.setattr(llm, "ENV_FILE", llm.ENV_FILE.with_name("no-such.env"))
@@ -91,11 +91,11 @@ def test_reviewer_falls_back_to_groq(monkeypatch):
 
     def fake(req, timeout):
         calls.append(req.full_url)
-        if "mistral" in req.full_url:
+        if "groq" in req.full_url:
             raise TimeoutError
         return io.BytesIO(json.dumps({"choices": [{"message": {"content": '{"verdict": "ok"}'}}]}).encode())
     monkeypatch.setattr(llm.urllib.request, "urlopen", fake)
-    assert llm.ask_json("s", "u") == ({"verdict": "ok"}, "groq") and len(calls) == 2
+    assert llm.ask_json("s", "u") == ({"verdict": "ok"}, "mistral") and len(calls) == 2
 
 
 def test_new_domain_works_without_reviewer(monkeypatch, tmp_path):
