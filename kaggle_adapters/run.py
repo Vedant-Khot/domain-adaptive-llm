@@ -1,5 +1,6 @@
 # Kaggle runner for the D21 adapter library: same topics as colab_adapters.ipynb
 import json, os, subprocess, sys
+os.environ["CUDA_VISIBLE_DEVICES"] = "0"  # Kaggle gives 2x T4; DataParallel gathers 151k-vocab logits on GPU 0 -> OOM
 import torch
 assert torch.cuda.is_available(), "No GPU: set Accelerator to GPU"
 subprocess.run(["git", "clone", "-q", "https://github.com/Vedant-Khot/domain-adaptive-llm.git", "/kaggle/working/repo"], check=True)
