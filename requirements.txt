@@ -8,3 +8,4 @@ requests>=2.28.0
 jupyter>=1.0.0
 flask
 kaggle
+markdown

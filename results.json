@@ -1,0 +1,17 @@
+{
+  "targets": {"unseen_change_max": -0.15, "general_change_max": 0.10, "grammar_min": 7},
+  "base": {"unseen_ppl": 28.0, "general_ppl": 41.9, "grammar": "7/8", "facts": "6/6"},
+  "runs": [
+    {"version": "v1", "date": "2026-12-10", "status": "failed", "note": "No internet (Kaggle phone not verified)"},
+    {"version": "v2", "date": "2026-12-10", "status": "cancelled", "note": "Stuck in GPU queue, replaced by v3"},
+    {"version": "v3", "date": "2026-12-11", "status": "failed", "note": "PubMed 10k results-per-search limit"},
+    {"version": "v4", "date": "2026-12-11", "status": "done", "model": "gpt2 (124M)",
+     "data": "9,972 newest abstracts", "training": "2 epochs, lr 5e-5",
+     "unseen_ppl": 24.6, "general_ppl": 60.4, "grammar": null, "facts": null,
+     "checkpoint": "kaggle_out/checkpoints/medical-gpt2.pt"},
+    {"version": "v5", "date": "2026-12-11", "status": "done", "model": "gpt2 (124M)",
+     "data": "19,876 abstracts, 2000-2024 excl. 2015", "training": "1 epoch, lr 2e-5",
+     "unseen_ppl": 22.7, "general_ppl": 51.5, "grammar": "8/8", "facts": "6/6",
+     "checkpoint": "kaggle_out_v5/checkpoints/medical-gpt2.pt"}
+  ]
+}
