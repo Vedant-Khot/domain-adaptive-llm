@@ -42,6 +42,25 @@ def index():
 
 
 MODEL_ID = "Qwen/Qwen3-0.6B"
+# D20: one LoRA adapter per topic: ADAPTERS/<topic>/ holds the peft files + topic.json {"keywords": [...]}
+ADAPTERS = ROOT / "kaggle_out_v5/adapters"
+
+
+@lru_cache(maxsize=1)
+def topics():
+    import json
+    found = {}
+    for f in sorted(ADAPTERS.glob("*/topic.json")):
+        found[f.parent.name] = [k.lower() for k in json.loads(f.read_text(encoding="utf-8"))["keywords"]]
+    return found
+
+
+def route(question):
+    """Topic whose keyword appears most often in the question, or None (base model)."""
+    words = " " + " ".join(tokenize(question)) + " "
+    hits = {t: sum(f" {k} " in words for k in kws) for t, kws in topics().items()}
+    best = max(hits, key=hits.get, default=None)
+    return best if best and hits[best] else None
 
 
 @lru_cache(maxsize=1)
@@ -49,12 +68,21 @@ def model():
     from transformers import AutoModelForCausalLM, AutoTokenizer
     tok = AutoTokenizer.from_pretrained(MODEL_ID)
     m = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype="float32")  # float32: safest on CPU, ~2.4 GB
+    names = list(topics())
+    if names:
+        from peft import PeftModel
+        m = PeftModel.from_pretrained(m, str(ADAPTERS / names[0]), adapter_name=names[0])
+        for n in names[1:]:
+            m.load_adapter(str(ADAPTERS / n), adapter_name=n)
     return m.eval(), tok
 
 
-def answer(question, sources):
-    import torch
+def answer(question, sources, topic=None):
+    import contextlib, torch
     m, tok = model()
+    if topic:
+        m.set_adapter(topic)
+    plain = m.disable_adapter() if (topic is None and hasattr(m, "disable_adapter")) else contextlib.nullcontext()
     numbered = "\n\n".join(f"[{i}] {s[:1500]}" for i, s in enumerate(sources, 1))
     messages = [
         {"role": "system", "content": "You are a careful medical assistant. Answer briefly in plain English. "
@@ -64,6 +92,6 @@ def answer(question, sources):
     ]
     prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
     ids = tok(prompt, return_tensors="pt")
-    with torch.no_grad():
+    with torch.no_grad(), plain:
         out = m.generate(**ids, max_new_tokens=200, do_sample=False)
     return tok.decode(out[0, ids["input_ids"].shape[1]:], skip_special_tokens=True).strip()

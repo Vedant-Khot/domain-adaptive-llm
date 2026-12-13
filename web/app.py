@@ -60,7 +60,7 @@ ASK = """
  <input id="q" name="q" value="{{ q }}" maxlength="300" required style="width:70%;padding:.4rem">
  <button type="submit" style="padding:.4rem .8rem">Ask</button>
 </form>
-<p class="muted">Model: Qwen3-0.6B (base, not yet adapted). Search: BM25 over 19,876 PubMed abstracts.
+<p class="muted">Model: Qwen3-0.6B{% if q %} + {{ topic + ' adapter' if topic else 'no adapter (no topic matched)' }}{% endif %}. Search: BM25 over 19,876 PubMed abstracts.
 Small model: check the sources. Not medical advice.</p>
 {% if q %}
  <h2>Answer</h2><p>{{ a or '(no answer)' }}</p>
@@ -74,8 +74,9 @@ Small model: check the sources. Not medical advice.</p>
 def ask_page():
     q = request.form.get("q", "").strip()[:300]
     sources = ask.index().search(q) if q else []
-    a = ask.answer(q, sources) if q else ""
-    body = render_template_string(ASK, q=q, a=a, sources=sources)
+    topic = ask.route(q) if q else None
+    a = ask.answer(q, sources, topic) if q else ""
+    body = render_template_string(ASK, q=q, a=a, sources=sources, topic=topic)
     return render_template_string(LAYOUT, title="Ask", body=body)
 
 NEW_FORM = """

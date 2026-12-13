@@ -106,6 +106,7 @@ Trainer(model=model, args=args, train_dataset=train,
 adapted = {"answer_ppl": answer_ppl(model), "general_ppl": general_ppl(model), "samples": samples(model)}
 print("ADAPTED", {k: v for k, v in adapted.items() if k != "samples"})
 model.save_pretrained(out / "adapter")
+(out / "adapter" / "topic.json").write_text(json.dumps({"keywords": sorted({a.test_term, *a.disease.lower().split()} - {"type", "of", "the", "and", "1", "2"})}))  # D20 routing
 
 # 4. Keep only if better: answers improve and general English rises < 10%
 keep = adapted["answer_ppl"] < base["answer_ppl"] and adapted["general_ppl"] < base["general_ppl"] * 1.10

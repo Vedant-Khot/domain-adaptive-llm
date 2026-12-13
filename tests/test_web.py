@@ -30,7 +30,7 @@ def test_bm25_ranks_matching_doc_first():
 def test_ask_page_shows_answer_and_sources(monkeypatch):
     import ask
     monkeypatch.setattr(ask, "index", lambda: ask.BM25(["Metformin\nMetformin treats type 2 diabetes."]))
-    monkeypatch.setattr(ask, "answer", lambda q, s: "fake answer")
+    monkeypatch.setattr(ask, "answer", lambda q, s, t=None: "fake answer")
     html = client.post("/ask", data={"q": "what does metformin treat"}).get_data(as_text=True)
     assert "fake answer" in html and "Metformin treats type 2 diabetes." in html
     assert client.get("/ask").status_code == 200
@@ -107,3 +107,19 @@ def test_new_domain_works_without_reviewer(monkeypatch, tmp_path):
     monkeypatch.setattr(llm, "review_scope", down)
     html = client.post("/new", data={"disease": "asthma", "audience": "patients"}).get_data(as_text=True)
     assert "Reviewer unavailable" in html and "Approve for training" in html
+
+
+def test_route_picks_adapter_by_keyword(tmp_path, monkeypatch):
+    import ask, json
+    for name, kws in [("diabetes", ["diabetes", "metformin", "insulin"]), ("asthma", ["asthma", "inhaler"])]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "topic.json").write_text(json.dumps({"keywords": kws}))
+    monkeypatch.setattr(ask, "ADAPTERS", tmp_path)
+    ask.topics.cache_clear()
+    try:
+        assert ask.route("Does metformin need insulin too?") == "diabetes"
+        assert ask.route("which inhaler for asthma") == "asthma"
+        assert ask.route("what causes a migraine") is None
+        assert ask.route("diabetic foot") is None  # whole words only
+    finally:
+        ask.topics.cache_clear()

@@ -4,6 +4,7 @@ One-time:  modal token new
            modal volume create medical-v5-assets
            modal volume put medical-v5-assets kaggle_out_v5/checkpoints /checkpoints
            modal volume put medical-v5-assets kaggle_out_v5/data /data
+           modal volume put medical-v5-assets <adapter dir> /adapters/<topic>   (D20: one LoRA per topic)
            modal secret create app-password APP_PASSWORD=<choose one>
 Deploy:    modal deploy modal_app.py
 """
@@ -13,7 +14,7 @@ APP_DIR = "/root/app"
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("torch", index_url="https://download.pytorch.org/whl/cpu")
-    .pip_install("flask", "markdown", "tiktoken", "transformers>=4.51", "huggingface_hub")
+    .pip_install("flask", "markdown", "tiktoken", "transformers>=4.51", "huggingface_hub", "peft")
     .run_commands("python -c \"from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-0.6B')\"")  # bake weights into the image
     .add_local_dir("llm_core", f"{APP_DIR}/llm_core")
     .add_local_dir("web", f"{APP_DIR}/web")
