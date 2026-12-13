@@ -16,3 +16,4 @@ __pycache__/
 access_token
 kaggle.json
 jobs/
+.env
