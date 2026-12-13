@@ -25,7 +25,7 @@ app = modal.App("domain-adaptive-llm", image=image)
 assets = modal.Volume.from_name("medical-v5-assets")  # abstracts for search (+ v5 checkpoint, unused by Ask now)
 
 
-@app.function(volumes={f"{APP_DIR}/kaggle_out_v5": assets}, secrets=[modal.Secret.from_name("app-password")],
+@app.function(volumes={f"{APP_DIR}/kaggle_out_v5": assets}, secrets=[modal.Secret.from_name("app-password"), modal.Secret.from_name("llm-keys")],
               memory=6144, scaledown_window=300)  # sleeps after 5 idle minutes, so it costs nothing when unused
 @modal.wsgi_app()
 def web():

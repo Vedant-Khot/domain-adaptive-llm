@@ -13,9 +13,10 @@ TOKENS_PER_DOC = 300      # rough average for an abstract / topic page
 T4_TOKENS_PER_SEC = 1500  # rough LoRA throughput for Qwen3-0.6B on a T4; refine after the first real run
 
 
-def pubmed_count(disease):
+def pubmed_count(disease, synonyms=()):
     import prepare_pubmed as p
-    q = f'"{disease}"[tiab] AND hasabstract[text] AND english[lang] AND medline[sb]'
+    terms = " OR ".join(f'"{t}"[tiab]' for t in dict.fromkeys([disease, *synonyms]) if '"' not in t)
+    q = f'({terms}) AND hasabstract[text] AND english[lang] AND medline[sb]'
     n = int(json.loads(p.get("esearch.fcgi", db="pubmed", term=q, retmax=0, retmode="json"))["esearchresult"]["count"])
     return {"source": "PubMed abstracts", "query": q, "count": n, "license": "NLM terms (abstracts: publisher copyright)", "ok": n > 0}
 
@@ -41,8 +42,8 @@ def hf_dataset(repo_id):
             "ok": True, "downloads": info.downloads}
 
 
-def find_data(disease, audience):
-    found = [pubmed_count(disease)]
+def find_data(disease, audience, synonyms=()):
+    found = [pubmed_count(disease, synonyms)]
     if audience == "patients":
         found.append(medlineplus_count(disease))
     found += [hf_dataset(d) for d in HF_QA_CANDIDATES]
@@ -73,9 +74,9 @@ def slug(disease, audience):
     return re.sub(r"[^a-z0-9]+", "-", f"{disease}-{audience}".lower()).strip("-")[:60]
 
 
-def save_job(scope, sources, recipe, warnings):
+def save_job(scope, sources, recipe, warnings, reviews=None):
     JOBS.mkdir(exist_ok=True)
     path = JOBS / f"{slug(scope['disease'], scope['audience'])}.json"
     path.write_text(json.dumps({"scope": scope, "sources": sources, "recipe": recipe, "warnings": warnings,
-                                "status": "awaiting approval"}, indent=2), encoding="utf-8")
+                                "reviews": reviews or {}, "status": "awaiting approval"}, indent=2, default=str), encoding="utf-8")
     return path

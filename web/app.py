@@ -8,6 +8,7 @@ import markdown
 from flask import Flask, Response, abort, render_template_string, request
 import ask
 import scope as scope_mod
+import llm
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
@@ -91,6 +92,11 @@ NEW_FORM = """
 </form>
 {% if error %}<p class="fail" role="alert">{{ error }}</p>{% endif %}
 {% if job %}
+ <h2>Reviewer: scope</h2>
+ {% if job.scope_review %}<p><b class="{{ 'pass' if job.scope_review.verdict == 'ok' else 'fail' }}">{{ job.scope_review.verdict }}</b>: {{ job.scope_review.reason }}
+  {% if job.scope_review.narrower %}<br>Suggested narrower scope: <i>{{ job.scope_review.narrower }}</i>{% endif %}
+  <br><span class="muted">by {{ job.scope_provider }}; search terms used: {{ job.synonyms|join(', ') }}</span></p>
+ {% else %}<p class="muted">Reviewer unavailable ({{ job.review_error }}). Rules only.</p>{% endif %}
  <h2>Data found (verified by code)</h2>
  <table><thead><tr><th scope="col">Source</th><th scope="col">Query / id</th><th scope="col">Found</th><th scope="col">License</th></tr></thead><tbody>
  {% for s in job.sources %}<tr><td>{{ s.source }}</td><td><code>{{ s.query }}</code>{% if s.examples %}<br><span class="muted">{{ s.examples|join(', ') }}</span>{% endif %}</td>
@@ -99,9 +105,13 @@ NEW_FORM = """
  <h2>Recipe (rules)</h2>
  <ul>{% for k, v in job.recipe.items() %}<li><b>{{ k }}</b>: {{ '{:,}'.format(v) if v is number and v is not boolean and v > 999 else v }}</li>{% endfor %}</ul>
  {% for w in job.warnings %}<p class="fail">⚠ {{ w }}</p>{% endfor %}
+ {% if job.recipe_review %}<h2>Reviewer: recipe</h2>
+  <p><b class="{{ 'pass' if job.recipe_review.verdict == 'approve' else 'fail' }}">{{ job.recipe_review.verdict }}</b> <span class="muted">by {{ job.recipe_provider }} (advice only; rules decide)</span></p>
+  <ul>{% for r in job.recipe_review.reasons or [] %}<li>{{ r }}</li>{% endfor %}{% for r in job.recipe_review.suggestions or [] %}<li>Suggestion: {{ r }}</li>{% endfor %}</ul>
+ {% endif %}
  <form method="post" action="/new/approve"><input type="hidden" name="job" value="{{ job_id }}">
   <button type="submit" style="padding:.4rem .8rem">Approve for training</button></form>
- <p class="muted">Approving saves the job. Training on Kaggle comes in phase 3; Mistral review comes in phase 2.</p>
+ <p class="muted">Approving saves the job for training.</p>
 {% endif %}"""
 
 DISEASE_RE = re.compile(r"[A-Za-z0-9 \-',()]{2,80}")
@@ -117,14 +127,28 @@ def new_domain():
             error = "Use 2-80 letters, numbers, spaces or - ' , ( ) for the topic."
         else:
             sc = {"disease": disease, "audience": audience, "task": "qa"}
+            job = {"scope_review": None, "recipe_review": None, "synonyms": [disease], "review_error": ""}
             try:
-                sources = scope_mod.find_data(disease, audience)
+                job["scope_review"], job["scope_provider"] = llm.review_scope(disease, audience)
+                syn = job["scope_review"].get("synonyms") or []
+                job["synonyms"] = [t for t in syn if isinstance(t, str) and DISEASE_RE.fullmatch(t)][:4] or [disease]
+            except Exception as e:  # reviewer down or bad output: continue with rules only
+                job["review_error"] = str(e)[:120]
+            try:
+                sources = scope_mod.find_data(disease, audience, job["synonyms"])
             except Exception as e:  # source API down: show it instead of a 500
-                error = f"Could not reach a data source: {type(e).__name__}. Try again."
+                error, job = f"Could not reach a data source: {type(e).__name__}. Try again.", None
             else:
                 recipe, warnings = scope_mod.decide(sc, sources)
-                path = scope_mod.save_job(sc, sources, recipe, warnings)
-                job, job_id = {"sources": sources, "recipe": recipe, "warnings": warnings}, path.stem
+                if job["scope_review"]:
+                    try:
+                        job["recipe_review"], job["recipe_provider"] = llm.review_recipe(sc, sources, recipe, warnings)
+                    except Exception:
+                        pass
+                path = scope_mod.save_job(sc, sources, recipe, warnings, reviews={k: job.get(k) for k in
+                    ("scope_review", "scope_provider", "recipe_review", "recipe_provider", "review_error")})
+                job.update(sources=sources, recipe=recipe, warnings=warnings)
+                job_id = path.stem
     body = render_template_string(NEW_FORM, disease=disease, audience=audience, job=job, job_id=job_id, error=error)
     return render_template_string(LAYOUT, title="New domain", body=body)
 

@@ -64,9 +64,14 @@ def test_decide_rules():
 def test_new_domain_flow(monkeypatch, tmp_path):
     import json, scope
     monkeypatch.setattr(scope, "JOBS", tmp_path)
-    monkeypatch.setattr(scope, "find_data", lambda d, a: _src(50_000, lic="mit"))
+    monkeypatch.setattr(scope, "find_data", lambda d, a, syn=(): _src(50_000, lic="mit"))
+    import llm
+    monkeypatch.setattr(llm, "review_scope", lambda d, a: ({"verdict": "ok", "reason": "single disease", "narrower": None,
+                        "synonyms": ["type 2 diabetes", "T2DM", "<bad>"]}, "mistral"))
+    monkeypatch.setattr(llm, "review_recipe", lambda *x: ({"verdict": "approve", "reasons": ["fine"], "suggestions": []}, "mistral"))
     html = client.post("/new", data={"disease": "type 2 diabetes", "audience": "patients"}).get_data(as_text=True)
     assert "50,000" in html and "Qwen/Qwen3-0.6B" in html and "Approve for training" in html
+    assert "single disease" in html and "type 2 diabetes, T2DM" in html and "&lt;bad&gt;" not in html
     assert json.loads((tmp_path / "type-2-diabetes-patients.json").read_text())["status"] == "awaiting approval"
     client.post("/new/approve", data={"job": "type-2-diabetes-patients"})
     assert json.loads((tmp_path / "type-2-diabetes-patients.json").read_text())["status"] == "approved"
@@ -76,3 +81,29 @@ def test_new_domain_rejects_bad_input():
     html = client.post("/new", data={"disease": "<script>", "audience": "patients"}).get_data(as_text=True)
     assert "Use 2-80 letters" in html and "<script>" not in html.split("</form>")[0].split("value=")[1][:20]
     assert client.post("/new/approve", data={"job": "../results"}).status_code == 404
+
+
+def test_reviewer_falls_back_to_groq(monkeypatch):
+    import io, json, llm
+    monkeypatch.setenv("MISTRAL_API_KEY", "m"); monkeypatch.setenv("GROQ_API_KEY", "g")
+    monkeypatch.setattr(llm, "ENV_FILE", llm.ENV_FILE.with_name("no-such.env"))
+    calls = []
+
+    def fake(req, timeout):
+        calls.append(req.full_url)
+        if "mistral" in req.full_url:
+            raise TimeoutError
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": '{"verdict": "ok"}'}}]}).encode())
+    monkeypatch.setattr(llm.urllib.request, "urlopen", fake)
+    assert llm.ask_json("s", "u") == ({"verdict": "ok"}, "groq") and len(calls) == 2
+
+
+def test_new_domain_works_without_reviewer(monkeypatch, tmp_path):
+    import llm, scope
+    monkeypatch.setattr(scope, "JOBS", tmp_path)
+    monkeypatch.setattr(scope, "find_data", lambda d, a, syn=(): _src(50_000, lic="mit"))
+    def down(*a):
+        raise RuntimeError("all reviewers failed")
+    monkeypatch.setattr(llm, "review_scope", down)
+    html = client.post("/new", data={"disease": "asthma", "audience": "patients"}).get_data(as_text=True)
+    assert "Reviewer unavailable" in html and "Approve for training" in html
