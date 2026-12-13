@@ -57,3 +57,17 @@ python -m kaggle kernels output vedant3khot/medical-gpt2-adapt -p kaggle_out_vN
 - Searches limited to one year return book chapters first, hence the `medline[sb]` filter.
 - No near-duplicate removal (exact duplicates only).
 - No mixed precision. Lower `--batch` for gpt2-medium.
+
+## Web interface (`web/app.py`)
+
+```
+python web/app.py   →  http://127.0.0.1:5000
+```
+| Page | Status | How it works |
+|---|---|---|
+| Results (`/`) | ✅ | Reads `results.json`; green/red against the targets; links to `docs/experiments/vN.md` |
+| Ask (`/ask`) | ✅ first version | BM25 search (`web/ask.py`, stdlib) over the 19,876 v5 abstracts, top 3 as sources; the v5 GPT-2 answers from the top source. GPT-2 can't follow context well, so **answers are weak; the sources are the useful part**. Swap in Qwen3 + LoRA later |
+| Docs (`/docs/...`) | ✅ | Renders `docs/*.md`; paths outside `docs/` are refused |
+| New domain, Runs | planned | See [brainstorming §8](brainstorming.md#8-web-interface) |
+
+The Ask page needs `kaggle_out_v5/data/medical/*.txt` and `kaggle_out_v5/checkpoints/medical-gpt2.pt`. Both are gitignored, so download them from the Kaggle kernel output (`kaggle kernels output`). The first question takes about 10 s while the index and model load.

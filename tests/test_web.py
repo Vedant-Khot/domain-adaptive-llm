@@ -18,3 +18,19 @@ def test_docs_render_and_block_escapes():
     assert client.get("/docs/experiments/v5.md").status_code == 200
     assert client.get("/docs/../results.json").status_code == 404
     assert client.get("/docs/..%2Fadapt.py").status_code == 404
+
+
+def test_bm25_ranks_matching_doc_first():
+    import ask
+    bm = ask.BM25(["Insulin and the pancreas", "Asthma affects the lungs", "Diabetes insulin therapy outcomes"])
+    assert bm.search("asthma lungs", k=1) == ["Asthma affects the lungs"]
+    assert bm.search("zzz") == []
+
+
+def test_ask_page_shows_answer_and_sources(monkeypatch):
+    import ask
+    monkeypatch.setattr(ask, "index", lambda: ask.BM25(["Metformin\nMetformin treats type 2 diabetes."]))
+    monkeypatch.setattr(ask, "answer", lambda q, s: "fake answer")
+    html = client.post("/ask", data={"q": "what does metformin treat"}).get_data(as_text=True)
+    assert "fake answer" in html and "Metformin treats type 2 diabetes." in html
+    assert client.get("/ask").status_code == 200

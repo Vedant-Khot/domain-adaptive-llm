@@ -5,7 +5,8 @@ Run:  python web/app.py   then open http://127.0.0.1:5000
 import json
 from pathlib import Path
 import markdown
-from flask import Flask, abort, render_template_string
+from flask import Flask, abort, render_template_string, request
+import ask
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
@@ -22,7 +23,7 @@ LAYOUT = """<!doctype html>
  .pass{color:#0a6b2e;font-weight:600} .fail{color:#a4161a;font-weight:600} .muted{color:#666}
  pre,code{background:#f6f6f6} pre{padding:.6rem;overflow-x:auto}
 </style></head><body>
-<nav aria-label="Main"><a href="/">Results</a><a href="/docs/README.md">Docs</a></nav>
+<nav aria-label="Main"><a href="/">Results</a><a href="/ask">Ask</a><a href="/docs/README.md">Docs</a></nav>
 <main>{{ body|safe }}</main></body></html>"""
 
 RESULTS = """
@@ -48,6 +49,32 @@ grammar ≥ {{ t.grammar_min }}/8.</p>
 </tr>{% endfor %}
 </tbody></table>
 <p class="muted">Green = meets target, red = misses it. Source: <code>results.json</code>.</p>"""
+
+
+ASK = """
+<h1>Ask</h1>
+<form method="post">
+ <label for="q">Medical question</label><br>
+ <input id="q" name="q" value="{{ q }}" maxlength="300" required style="width:70%;padding:.4rem">
+ <button type="submit" style="padding:.4rem .8rem">Ask</button>
+</form>
+<p class="muted">Model: v5 GPT-2 (124M), medical-adapted. Search: BM25 over 19,876 PubMed abstracts.
+The model is small and often wrong. Rely on the sources, not the answer.</p>
+{% if q %}
+ <h2>Answer</h2><p>{{ a or '(no answer)' }}</p>
+ <h2>Sources</h2>
+ {% for s in sources %}<details {{ 'open' if loop.first }}><summary>{{ s.split('\\n')[0] }}</summary><p>{{ s }}</p></details>
+ {% else %}<p>No matching abstracts.</p>{% endfor %}
+{% endif %}"""
+
+
+@app.route("/ask", methods=["GET", "POST"])
+def ask_page():
+    q = request.form.get("q", "").strip()[:300]
+    sources = ask.index().search(q) if q else []
+    a = ask.answer(q, sources) if q else ""
+    body = render_template_string(ASK, q=q, a=a, sources=sources)
+    return render_template_string(LAYOUT, title="Ask", body=body)
 
 
 def load_results():
