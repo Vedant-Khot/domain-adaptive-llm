@@ -10,7 +10,7 @@ OUT = "/kaggle/working/llm_adapters"
 TOPICS = [("diabetes", "type 2 diabetes", "diabetes"), ("hypertension", "hypertension", "blood pressure"),
           ("asthma", "asthma", "asthma"), ("depression", "depression", "depression"),
           ("heart_failure", "heart failure", "heart failure")]
-for name, disease, term in TOPICS:
+for name, disease, term in reversed(TOPICS):  # Colab goes forward, so the two meet in the middle
     print("=== training", name, flush=True)
     r = subprocess.run([sys.executable, "train_lora.py", "--disease", disease, "--test_term", term, "--out", f"{OUT}/{name}"])
     print("FAILED" if r.returncode else "done", name, flush=True)
