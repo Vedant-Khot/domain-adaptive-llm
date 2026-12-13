@@ -71,3 +71,21 @@ python web/app.py   →  http://127.0.0.1:5000
 | New domain, Runs | planned | See [brainstorming §8](brainstorming.md#8-web-interface) |
 
 The Ask page needs `kaggle_out_v5/data/medical/*.txt` and `kaggle_out_v5/checkpoints/medical-gpt2.pt`. Both are gitignored, so download them from the Kaggle kernel output (`kaggle kernels output`). The first question takes about 10 s while the index and model load.
+
+## Deployment (Modal)
+
+Live (password-protected): https://vedantkhot112--domain-adaptive-llm-web.us-east.modal.run
+
+| Piece | Where |
+|---|---|
+| App | `modal_app.py`: CPU, 4 GB RAM, sleeps after 5 idle minutes (cold start about 20–40 s) |
+| Model + abstracts | Modal Volume `medical-v5-assets` (`/checkpoints`, `/data`) |
+| Password | Modal Secret `app-password` → `APP_PASSWORD` (HTTP Basic auth; any username) |
+
+```bash
+# Git Bash on Windows: stop path rewriting and the console encoding error first
+export MSYS_NO_PATHCONV=1 PYTHONUTF8=1
+modal volume put medical-v5-assets kaggle_out_v5/checkpoints /checkpoints   # only when the model changes
+modal deploy modal_app.py                                                   # after code/docs changes
+```
+Hugging Face Spaces was dropped: free CPU Docker/Gradio Spaces now need PRO ($9/mo), and a Space created on ZeroGPU can't be switched to CPU.
