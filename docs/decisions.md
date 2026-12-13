@@ -18,6 +18,3 @@
 | D14 | **Proposed:** automate recipe choice with rules + 2-candidate experiments | Writes down our reasoning and backs it with evidence; keeps GPU use low | Manual choice each time; large hyperparameter search |
 | D15 | **Proposed:** LLM reviewer: Mistral API primary, xAI Grok fallback; answer judging first | Fact accuracy can't be measured by perplexity; a second provider gives availability and a bias cross-check | Rules/metrics only; human review only |
 | D16 | **Proposed:** Flask web interface (Ask, New domain, Runs, Results) | Flask already used in the repo; no frontend framework needed for 4 pages | React/Next.js; CLI only |
-| D17 | **Qwen3-0.6B replaces GPT-2 on the Ask page** (base model, not adapted yet) | GPT-2 continues text and can't answer from sources (the "throat burning" answer was about chest pain) | Keep v5 GPT-2 |
-| D18 | Scope-driven flow; data discovery from **known sources only** (PubMed, MedlinePlus, HF datasets), verified by code | An LLM can invent dataset names; known sources are reliable and checkable | Mistral web search |
-| D19 | Scope size: **one disease, one audience** (suggested: type 2 diabetes, patients; not decided yet) | Deep enough for 0.6B, measurable with ~100 questions, recipe reusable per disease | All medicine; specialty |

@@ -48,7 +48,7 @@ MODEL_ID = "Qwen/Qwen3-0.6B"
 def model():
     from transformers import AutoModelForCausalLM, AutoTokenizer
     tok = AutoTokenizer.from_pretrained(MODEL_ID)
-    m = AutoModelForCausalLM.from_pretrained(MODEL_ID, dtype="float32")  # float32: safest on CPU, ~2.4 GB
+    m = AutoModelForCausalLM.from_pretrained(MODEL_ID, torch_dtype="float32")  # float32: safest on CPU, ~2.4 GB
     return m.eval(), tok
 
 
@@ -58,18 +58,12 @@ def answer(question, sources):
     numbered = "\n\n".join(f"[{i}] {s[:1500]}" for i, s in enumerate(sources, 1))
     messages = [
         {"role": "system", "content": "You are a careful medical assistant. Answer briefly in plain English. "
-         "Use the numbered PubMed abstracts when relevant and cite them like [1]. If they don't cover the question, "
-         "answer from general medical knowledge and say so. Do not list or describe the abstracts. Not medical advice."},
+         "Use the numbered PubMed abstracts only if relevant and cite them like [1]; ignore irrelevant ones without "
+         "mentioning them. If none cover the question, answer from general medical knowledge and say so."},
         {"role": "user", "content": f"Abstracts:\n{numbered or '(none found)'}\n\nQuestion: {question}"},
     ]
     prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
     ids = tok(prompt, return_tensors="pt")
     with torch.no_grad():
         out = m.generate(**ids, max_new_tokens=200, do_sample=False)
-    text = tok.decode(out[0, ids["input_ids"].shape[1]:], skip_special_tokens=True)
-    return strip_source_notes(text)
-
-
-def strip_source_notes(text):
-    # 0.6B ignores "don't list the abstracts" and writes "[1] <title>. No relevant information." lines
-    return "\n".join(l for l in text.splitlines() if not re.match(r"\s*\[\d+\].*no relevant information", l, re.I)).strip()
+    return tok.decode(out[0, ids["input_ids"].shape[1]:], skip_special_tokens=True).strip()

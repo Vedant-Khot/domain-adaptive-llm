@@ -244,50 +244,31 @@ Constraints:
 - **Secrets** (Kaggle, Mistral, xAI keys) stay server-side in env vars, never sent to the browser.
 - **Single user, local** at first: no login. Exposing it on the internet would need auth.
 
-## 9. Scope-driven flow (form → data → recipe → train → test)
-
-Agreed 2026-12-13. The user picks a scope in a web form, and the system finds data, picks a recipe, trains and tests it.
+## 9. Scope-to-model flow (agreed 2026-12-13)
 
 ```
-1. FORM          user picks scope: disease, audience (patients/clinicians), task (Q&A, summaries…)
-2. CHECK SCOPE   too broad (e.g. "all medicine")? unsafe core use (dosing, emergencies)? → suggest narrower
-3. FIND DATA     Mistral proposes queries over KNOWN sources → code verifies each exists and counts its size
-4. TEST SET      ~100 Q&A test questions + reference answers, built BEFORE training, excluded from training data
-5. BASELINE      score base Qwen3 on the test set
-6. RECIPE        rules pick the recipe (data size, GPU) → Mistral reviews it
-7. APPROVE       user sees data, recipe and GPU-hour cost → clicks "Train"
-8. TRAIN         Kaggle, LoRA
-9. TEST          same test set + English checks (grammar, general ppl); Mistral judges answers
+1. FORM          user picks scope: disease, audience, task
+2. CHECK SCOPE   too broad or unsafe? → suggest narrower (Mistral)
+3. FIND DATA     Mistral proposes queries for KNOWN sources → code verifies each exists and counts it
+4. TEST SET      ~100 Q&A test questions, built BEFORE training, never in training data
+5. BASELINE      score Qwen3-0.6B as-is on the test set
+6. RECIPE        rules pick the recipe (data size, GPU) → Mistral reviews
+7. APPROVE       user sees data + recipe + GPU-hour cost → clicks "Train"
+8. TRAIN         Kaggle, LoRA on Qwen3-0.6B
+9. TEST          same test set + English checks; Mistral judges answers
 10. COMPARE      baseline vs trained → keep only if better → Results page
 ```
 
-### Recommended scope size
-One **disease** for one **audience** (e.g. "Type 2 diabetes, plain-English answers for patients"). It's deep enough for 0.6B to learn, has enough data, can be measured with about 100 questions, and each new disease reuses the recipe.
-
-| Level | 0.6B learns it? | Measurable? |
+**Known sources only** (no web search):
+| Source | What | How code verifies |
 |---|---|---|
-| All medicine | ❌ | Hard |
-| Specialty | ⚠️ | Medium |
-| **One disease** | ✅ | ✅ |
-| Sub-topic | ✅ | ✅ (narrow product) |
+| PubMed | Research abstracts | E-utilities `esearch` count |
+| MedlinePlus | Plain-language health topics | MedlinePlus web service search count |
+| Hugging Face datasets | Medical Q&A sets (e.g. MedQuAD, PubMedQA) | Hub API: exists, size, license |
 
-### Known data sources (no web search)
-| Source | What | Check done by code |
-|---|---|---|
-| PubMed (E-utilities) | Research abstracts | Result count per query |
-| MedlinePlus | Plain-language patient pages | Topic exists, page count |
-| Hugging Face datasets (e.g. MedQuAD, PubMedQA) | Medical Q&A pairs | Dataset exists, size, **license** |
+**Division of work:** Mistral suggests and judges (queries, test questions, recipe review, answer grading). Code checks facts (counts, existence, licenses, test/train overlap, hard rules, perplexity). Grok is the fallback when Mistral fails.
 
-### Who does what
-| Mistral (judgment) | Code (facts) |
-|---|---|
-| Suggest queries and sources for the scope | Run queries, count results, check licenses |
-| Draft test questions and reference answers | Make sure test questions aren't in the training data |
-| Review the recipe | Enforce hard rules (GPU limits, data-size thresholds) |
-| Judge answers (correct / partly / wrong / hallucinated) | Perplexity, grammar pairs |
-
-### Why these steps
-- **Code verifies the data:** an LLM can invent dataset names; only real, counted sources are used.
-- **Test set first, baseline before training:** without them there's no fair "did it improve?". Base Qwen3 may already be good enough.
-- **User approval before training:** it spends Kaggle GPU hours (30 h/week).
-- **Keep only if better:** training can make things worse (v4); never auto-replace a model.
+**Build phases:**
+1. Form → scope → data discovery (verified) → rule recipe → approval page (no training yet)
+2. Mistral/Grok client: scope check, query suggestions, test-set drafting, answer judging
+3. Kaggle LoRA training for Qwen3 + test/compare → Results
