@@ -25,7 +25,7 @@ p.add_argument("--general", default="data/general/the-verdict.txt")
 p.add_argument("--out", default="out")
 a = p.parse_args()
 MODEL = "Qwen/Qwen3-0.6B"
-out = Path(a.out); out.mkdir(exist_ok=True)
+out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
 
 # 1. Training text: PubMed abstracts for the disease, spread across years
 query = f'"{a.disease}"[tiab] AND hasabstract[text] AND english[lang] AND medline[sb]'
@@ -106,7 +106,7 @@ Trainer(model=model, args=args, train_dataset=train,
 adapted = {"answer_ppl": answer_ppl(model), "general_ppl": general_ppl(model), "samples": samples(model)}
 print("ADAPTED", {k: v for k, v in adapted.items() if k != "samples"})
 model.save_pretrained(out / "adapter")
-(out / "adapter" / "topic.json").write_text(json.dumps({"keywords": sorted({a.test_term, *a.disease.lower().split()} - {"type", "of", "the", "and", "1", "2"})}))  # D20 routing
+(out / "adapter" / "topic.json").write_text(json.dumps({"keywords": sorted({a.test_term, a.disease.lower().removeprefix("type 2 ").removeprefix("type 1 ")})}))  # D20 routing
 
 # 4. Keep only if better: answers improve and general English rises < 10%
 keep = adapted["answer_ppl"] < base["answer_ppl"] and adapted["general_ppl"] < base["general_ppl"] * 1.10
