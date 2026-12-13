@@ -46,7 +46,33 @@ def test_password_required_when_set(monkeypatch):
     assert client.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200
 
 
-def test_strip_source_notes():
-    import ask
-    raw = "[1] Some title. No relevant information.\n[2] Other. No relevant information.\n\nThroat burning suggests reflux [3]."
-    assert ask.strip_source_notes(raw) == "Throat burning suggests reflux [3]."
+def _src(pubmed, lic="not stated"):
+    return [{"source": "PubMed abstracts", "query": "q", "count": pubmed, "license": "x", "ok": True},
+            {"source": "HF a/b", "query": "a/b", "count": None, "license": lic, "ok": True}]
+
+
+def test_decide_rules():
+    import scope
+    r, w = scope.decide({}, _src(500))
+    assert r["skip_training"] and any("RAG only" in x for x in w)
+    r, w = scope.decide({}, _src(300_000, lic="mit"))
+    assert not r["skip_training"] and r["train_docs"] == 20000 and any("broad" in x for x in w)
+    r, w = scope.decide({}, _src(50_000))
+    assert w == ["Some datasets state no license: check before training on them."]
+
+
+def test_new_domain_flow(monkeypatch, tmp_path):
+    import json, scope
+    monkeypatch.setattr(scope, "JOBS", tmp_path)
+    monkeypatch.setattr(scope, "find_data", lambda d, a: _src(50_000, lic="mit"))
+    html = client.post("/new", data={"disease": "type 2 diabetes", "audience": "patients"}).get_data(as_text=True)
+    assert "50,000" in html and "Qwen/Qwen3-0.6B" in html and "Approve for training" in html
+    assert json.loads((tmp_path / "type-2-diabetes-patients.json").read_text())["status"] == "awaiting approval"
+    client.post("/new/approve", data={"job": "type-2-diabetes-patients"})
+    assert json.loads((tmp_path / "type-2-diabetes-patients.json").read_text())["status"] == "approved"
+
+
+def test_new_domain_rejects_bad_input():
+    html = client.post("/new", data={"disease": "<script>", "audience": "patients"}).get_data(as_text=True)
+    assert "Use 2-80 letters" in html and "<script>" not in html.split("</form>")[0].split("value=")[1][:20]
+    assert client.post("/new/approve", data={"job": "../results"}).status_code == 404
