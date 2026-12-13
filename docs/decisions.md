@@ -18,3 +18,5 @@
 | D14 | **Proposed:** automate recipe choice with rules + 2-candidate experiments | Writes down our reasoning and backs it with evidence; keeps GPU use low | Manual choice each time; large hyperparameter search |
 | D15 | **Proposed:** LLM reviewer: Mistral API primary, xAI Grok fallback; answer judging first | Fact accuracy can't be measured by perplexity; a second provider gives availability and a bias cross-check | Rules/metrics only; human review only |
 | D16 | **Proposed:** Flask web interface (Ask, New domain, Runs, Results) | Flask already used in the repo; no frontend framework needed for 4 pages | React/Next.js; CLI only |
+| D17 | Reviewer fallback is **Groq** (`openai/gpt-oss-120b`), not xAI Grok | The provided key was a Groq key (`gsk_`); Groq is fast, OpenAI-compatible and works | xAI Grok (needs a separate xAI key) |
+| D18 | Phase 3 test set = **MedQuAD** Q&A for the disease; training = **PubMed only** | Different sources, so test answers can't leak into training; reference answers come from NIH | Mistral-written test questions (not available yet) |

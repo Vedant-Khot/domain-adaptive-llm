@@ -89,3 +89,8 @@ modal volume put medical-v5-assets kaggle_out_v5/checkpoints /checkpoints   # on
 modal deploy modal_app.py                                                   # after code/docs changes
 ```
 Hugging Face Spaces was dropped: free CPU Docker/Gradio Spaces now need PRO ($9/mo), and a Space created on ZeroGPU can't be switched to CPU.
+
+## LLM reviewer (`web/llm.py`)
+
+Mistral (`mistral-medium-latest`) first, **Groq** (`openai/gpt-oss-120b`) as fallback. Both use the OpenAI chat format with JSON output. Keys: `MISTRAL_API_KEY` and `GROQ_API_KEY`, in `.env` locally (gitignored) and in the Modal secret `llm-keys`.
+On the New domain page it gives a scope verdict (`ok`, `too_broad` or `unsafe`, plus a narrower suggestion), PubMed synonyms (input-checked, then counted by code), and a recipe review (advice only). If both providers fail, the page continues with rules only.
