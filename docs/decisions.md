@@ -14,3 +14,5 @@
 | D10 | **No implementation without the user's explicit go-ahead** (from 2026-12-11) | The user wants to understand and decide first | – |
 | D11 | Pipeline design: one config per domain, plug-in data sources, LoRA per domain, forgetting check (see [brainstorming.md](brainstorming.md)) | Each new domain should need a config, not new code | A full model copy per domain; one model trained on domains in sequence |
 | D12 | Kept `LLMs-from-scratch-main/` when cleaning up | It has near-duplicate removal, LoRA and Qwen3 code to reuse | – |
+| D13 | **Proposed** (not decided): base Qwen3-0.6B + LoRA + RAG | Qwen3 can use retrieved context and knows more medicine; LoRA protects English and supports many domains; RAG gives correct, current facts without retraining | Keep GPT-2 124M; full fine-tuning; training only, without retrieval |
+| D14 | **Proposed:** automate recipe choice with rules + 2-candidate experiments | Writes down our reasoning and backs it with evidence; keeps GPU use low | Manual choice each time; large hyperparameter search |

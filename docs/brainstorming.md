@@ -90,3 +90,115 @@ Learning experiment idea: train `GPT_CONFIG_TOY` from scratch on PubMed several 
 - A small (124M) model has limited capacity, so a narrow focus uses it better.
 - It will still **sound** expert without being factually reliable. Real question answering needs instruction tuning.
 - It fits the pipeline: "diabetes", "cardiology" and so on can each be a domain, with one LoRA adapter per disease.
+
+## 4. Learning new things without losing English
+
+The v5 tests showed two separate problems: a **style bias** (paper style everywhere, English intact) and **facts that didn't stick**.
+
+### A. Protection (keep English)
+| # | Technique | How | Cost | Effect |
+|---|---|---|---|---|
+| A1 | **Weight averaging (WiSE-FT)** | new = α·v5 + (1−α)·base, sweep α | No training | Recovers much of the general ability; **cheapest first try** |
+| A2 | **Domain tag** | Prefix training text with `<medical>` | One retrain | Domain style only when the tag is present; targets the style bias |
+| A3 | **Replay** | Mix 5–20% general text into training | Retrain + general data | The standard fix |
+| A4 | **LoRA** | Freeze the base, train small added matrices | Retrain | Much less forgetting, a few MB per domain, can be switched off |
+| A5 | **KL anchor to base** | Extra loss to stay close to base on general text | About 2× compute | Strong protection |
+| A6 | **Freeze lower layers** | Train only the top blocks | One-line change | Grammar layers stay safe |
+
+### B. Teaching (get knowledge in)
+| # | Technique | Why |
+|---|---|---|
+| B1 | Plain-fact data (textbook, MedlinePlus, Wikipedia) | Abstracts present new findings; textbooks state settled facts |
+| B2 | The same fact in many different wordings | Models need repetition to store a fact |
+| B3 | Narrow topic | The same capacity goes deeper |
+| B4 | Q&A instruction tuning | Teaches it to answer instead of writing an abstract |
+| B5 | Bigger base model | More room for facts, less forgetting |
+| B6 | **RAG** | Facts come from documents, so there's zero forgetting |
+
+**Limit:** zero English loss while training the same weights isn't fully achievable. Only LoRA (adapter switched off) and RAG (no weight change) come close.
+
+## 5. Proposed stack: base model + LoRA + RAG
+
+| Base option | Size | Knows medicine | Uses retrieved context | Fits a T4 with LoRA | From scratch |
+|---|---|---|---|---|---|
+| GPT-2 small (current) | 124M | Barely | Poorly | Yes | Yes (`llm_core`) |
+| GPT-2 medium | 355M | A little | Poorly | Yes | Yes |
+| **Qwen3-0.6B (proposed)** | 0.6B | Much more | **Yes** | Yes | Book implementation in the repo |
+| Qwen3-1.7B | 1.7B | More | Yes | Tight but OK | Same |
+
+```
+question → search the domain index (BM25 first) → top 3–5 docs → Qwen3 + domain LoRA → answer with sources
+```
+
+| Piece | Job |
+|---|---|
+| Base (Qwen3) | General English and reasoning, never changed |
+| LoRA adapter | Domain behavior: vocabulary, answering from sources, "not in sources" |
+| RAG index | Domain facts: current, inspectable, swappable |
+
+`llm_core` GPT-2 stays as the learning and baseline model. Open questions: 0.6B or 1.7B? Final use (doctor Q&A / patient explanations / paper summaries)?
+
+## 6. Automating the decision (requirements → recipe)
+
+Two layers: **rules suggest** a recipe, **experiments confirm** it.
+
+```
+REQUIREMENTS → DECIDE (rules) → COLLECT → CLEAN → TRAIN 2–3 candidates → EVALUATE → PICK → REGISTER
+```
+
+### Layer 1: requirements form
+| Input | Example |
+|---|---|
+| Final task | Q&A / summarize / classify / free text |
+| Facts must be correct and current? | Yes / no |
+| Amount of domain text | e.g. 5M tokens |
+| Q&A pairs available? | Yes / no |
+| GPU memory | 16 GB (Kaggle T4) |
+| General English must stay intact? | Yes / no |
+| Number of domains | 1 / many |
+| Serving limits | e.g. CPU-only |
+
+### Layer 1: decision rules
+| If… | Then… |
+|---|---|
+| Facts must be correct or current | RAG on |
+| RAG on | Base must follow context → Qwen3, not GPT-2 |
+| GPU ≤ 16 GB | Base ≤ 1.7B, LoRA |
+| English must stay intact, or many domains | LoRA, one adapter per domain |
+| Q&A task + Q&A pairs | LoRA on Q&A data |
+| Q&A task, no pairs | Generate pairs from documents, or RAG only |
+| Domain text < 1M tokens | Skip adaptation, RAG only |
+| CPU-only serving | Base ≤ 0.6B |
+| Full training anyway | Low lr, 1 epoch, 10% replay |
+
+Example output:
+```
+base: Qwen3-0.6B  method: LoRA (r=16)  RAG: on (BM25, top-5)
+data: Q&A pairs + abstracts  lr: 2e-4  epochs: 1
+```
+
+### Layer 2: confirm by experiment
+| Eval check | Status |
+|---|---|
+| Domain perplexity on unseen data | ✅ `evaluate.py` |
+| General perplexity (forgetting) | ✅, needs larger text (WikiText) |
+| Grammar pairs | Probe exists, expand it |
+| Fact pairs (about 50) | To write |
+| Q&A accuracy with and without RAG | To write |
+
+**Picking:** apply the pass/fail targets in order (forgetting limit first), then best fact accuracy, then smallest model. Each result is logged automatically to `docs/experiments/vN.md` and `results.csv`.
+
+### Options for the decide step
+| Option | Pros | Cons |
+|---|---|---|
+| **Rule table (first)** | Transparent, explainable, free | Only as good as the rules |
+| Rules + experiments | Evidence-backed | About 30–60 min of GPU per candidate (30 h/week budget) |
+| Hyperparameter search (Optuna) | Tunes lr, rank, epochs | Many runs; only for the final recipe |
+| LLM picks the recipe | Handles unusual cases | Less predictable; still needs the experiment check |
+
+### Build order (when approved)
+1. Rule table → `decide.py` (small)
+2. **Eval suite** (most important: automatic picking depends on it)
+3. Try 2 candidates and pick automatically
+
+To agree on first: the requirements form fields, and pass/fail targets (proposed: general ppl rise under 10%, fact accuracy ≥ 80%, grammar ≥ 7/8).
