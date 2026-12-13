@@ -34,3 +34,13 @@ def test_ask_page_shows_answer_and_sources(monkeypatch):
     html = client.post("/ask", data={"q": "what does metformin treat"}).get_data(as_text=True)
     assert "fake answer" in html and "Metformin treats type 2 diabetes." in html
     assert client.get("/ask").status_code == 200
+
+
+def test_password_required_when_set(monkeypatch):
+    import base64
+    monkeypatch.setenv("APP_PASSWORD", "s3cret")
+    assert client.get("/").status_code == 401
+    bad = base64.b64encode(b"u:wrong").decode()
+    assert client.get("/", headers={"Authorization": f"Basic {bad}"}).status_code == 401
+    good = base64.b64encode(b"u:s3cret").decode()
+    assert client.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200

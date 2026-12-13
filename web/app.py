@@ -2,10 +2,10 @@
 
 Run:  python web/app.py   then open http://127.0.0.1:5000
 """
-import json
+import hmac, json, os
 from pathlib import Path
 import markdown
-from flask import Flask, abort, render_template_string, request
+from flask import Flask, Response, abort, render_template_string, request
 import ask
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,6 +77,15 @@ def ask_page():
     return render_template_string(LAYOUT, title="Ask", body=body)
 
 
+@app.before_request
+def require_password():
+    # HTTP Basic auth when APP_PASSWORD is set (deployed); open locally when it isn't
+    pw = os.environ.get("APP_PASSWORD")
+    auth = request.authorization
+    if pw and not (auth and auth.password and hmac.compare_digest(auth.password, pw)):
+        return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="domain-adaptive-llm"'})
+
+
 def load_results():
     data = json.loads((ROOT / "results.json").read_text(encoding="utf-8"))
     base, t = data["base"], data["targets"]
@@ -107,5 +116,4 @@ def docs(name):
 
 
 if __name__ == "__main__":
-    import os
     app.run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", 5000)), debug=False)

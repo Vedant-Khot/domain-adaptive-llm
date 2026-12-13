@@ -1,0 +1,33 @@
+"""Deploy the web interface (Results, Ask, Docs) to Modal.
+
+One-time:  modal token new
+           modal volume create medical-v5-assets
+           modal volume put medical-v5-assets kaggle_out_v5/checkpoints /checkpoints
+           modal volume put medical-v5-assets kaggle_out_v5/data /data
+           modal secret create app-password APP_PASSWORD=<choose one>
+Deploy:    modal deploy modal_app.py
+"""
+import modal
+
+APP_DIR = "/root/app"
+image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .pip_install("torch", index_url="https://download.pytorch.org/whl/cpu")
+    .pip_install("flask", "markdown", "tiktoken")
+    .add_local_dir("llm_core", f"{APP_DIR}/llm_core")
+    .add_local_dir("web", f"{APP_DIR}/web")
+    .add_local_dir("docs", f"{APP_DIR}/docs")
+    .add_local_file("results.json", f"{APP_DIR}/results.json")
+)
+app = modal.App("domain-adaptive-llm", image=image)
+assets = modal.Volume.from_name("medical-v5-assets")  # v5 checkpoint + abstracts (too big for the image)
+
+
+@app.function(volumes={f"{APP_DIR}/kaggle_out_v5": assets}, secrets=[modal.Secret.from_name("app-password")],
+              memory=4096, scaledown_window=300)  # sleeps after 5 idle minutes, so it costs nothing when unused
+@modal.wsgi_app()
+def web():
+    import sys
+    sys.path.insert(0, f"{APP_DIR}/web")
+    from app import app as flask_app
+    return flask_app
