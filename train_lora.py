@@ -97,7 +97,7 @@ model.print_trainable_parameters()
 ids = tok(f"{tok.eos_token}".join(docs)).input_ids
 blocks = [ids[i:i + a.ctx] for i in range(0, len(ids) - a.ctx, a.ctx)]
 train = Dataset.from_dict({"input_ids": blocks})
-args = TrainingArguments(output_dir=str(out / "ckpt"), per_device_train_batch_size=4, gradient_accumulation_steps=4,
+args = TrainingArguments(output_dir=str(out / "ckpt"), per_device_train_batch_size=2, gradient_accumulation_steps=8,  # same 16 per step; 4 hit OOM on a T4
                          learning_rate=a.lr, num_train_epochs=a.epochs, fp16=True, logging_steps=50,
                          save_strategy="no", report_to=[], lr_scheduler_type="cosine",
                          warmup_steps=max(1, int(0.03 * len(blocks) * a.epochs // 16)))  # 3% of steps; warmup_ratio is gone in transformers v5
