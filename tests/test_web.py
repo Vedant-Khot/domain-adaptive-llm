@@ -283,3 +283,120 @@ def test_new_domain_upload_flow(monkeypatch, tmp_path):
     assert client.post("/new/start", data={"job": "gout-patients"}).status_code == 303
     assert "('gout_patients', 'gout', 'gout', 'patients', 'only')" in api.pushed[-1]["run.py"]
     assert "upload-gout-patients" in api.pushed[-1]["kernel-metadata.json"] and api.datasets
+
+
+class _FakeProc:
+    def __init__(self, rc=None, pid=99999):
+        self.rc, self.pid = rc, pid
+    def poll(self):
+        return self.rc
+
+
+def test_local_train_runner_and_custom_sources(monkeypatch, tmp_path):
+    import json
+    train = _train_tmp(monkeypatch, tmp_path)
+    launched = []
+    proc = _FakeProc(rc=None)
+
+    def fake_launch(cmd, log_path):
+        launched.append((cmd, log_path))
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("HF dataset a/b: 10 docs, 10 kept\ntrain docs: 9  test questions: 1 (heldout_val)\n", encoding="utf-8")
+        return proc
+
+    with pytest.raises(ValueError, match="at least one"):
+        train.start("migraine", term="migraine", test="migraine", audience="clinicians",
+                    runner="local", use_pubmed=False, use_medlineplus=False, launcher=fake_launch)
+
+    job = train.start("migraine", term="migraine", test="migraine", audience="patients",
+                      runner="local", use_pubmed=False, use_medlineplus=True,
+                      hf_dataset="org/migraine-qa", hf_column="text", n=2000, epochs=2, ctx=256,
+                      keywords="migraine, headache", launcher=fake_launch)
+    assert job["runner"] == "local" and train.busy() == "migraine"
+    cmd, log_path = launched[0]
+    assert "--no_pubmed" in cmd and "--hf_dataset" in cmd and "org/migraine-qa" in cmd
+    assert "--epochs" in cmd and "2.0" in cmd and "--ctx" in cmd and "256" in cmd
+
+    live = train.refresh("migraine")
+    assert live["state"] == "running" and live["step"] == 2
+
+    out = train.local_out_dir("migraine")
+    (out / "adapter").mkdir(parents=True)
+    for f in ("adapter_config.json", "adapter_model.safetensors", "topic.json"):
+        (out / "adapter" / f).write_text("x")
+    (out / "metrics.json").write_text(json.dumps({
+        "test_questions": 12, "eval_mode": "heldout_val", "keep": True,
+        "base": {"answer_ppl": 12.0, "general_ppl": 44.0},
+        "adapted": {"answer_ppl": 9.0, "general_ppl": 42.0},
+    }))
+    proc.rc = 0
+    done = train.refresh("migraine")
+    assert done["state"] == "kept" and done["eval_mode"] == "heldout_val"
+    assert (tmp_path / "adapters" / "migraine" / "topic.json").exists()
+    assert train.busy() is None
+
+
+def test_local_train_failure_reports_log(monkeypatch, tmp_path):
+    train = _train_tmp(monkeypatch, tmp_path)
+    proc = _FakeProc(rc=None)
+
+    def fake_launch(cmd, log_path):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("AssertionError: no training documents\n", encoding="utf-8")
+        return proc
+
+    train.start("asthma", runner="local", launcher=fake_launch)
+    proc.rc = 1
+    job = train.refresh("asthma")
+    assert job["state"] == "failed" and "no training documents" in job["error"]
+
+
+def test_train_page_custom_topic_and_local_form(monkeypatch, tmp_path):
+    import io
+    train = _train_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(train, "has_local_gpu", lambda: True)
+    monkeypatch.setattr(train, "local_gpu_name", lambda: "NVIDIA RTX 5060 Ti")
+    captured = []
+    monkeypatch.setattr(train, "_spawn_local", lambda cmd, lp: captured.append(cmd) or _FakeProc(rc=None))
+
+    html = client.get("/train").get_data(as_text=True)
+    assert "Custom topic" in html and "Hugging Face dataset" in html and "NVIDIA RTX 5060 Ti" in html
+
+    # Missing source when PubMed/MedlinePlus unchecked shows clean error
+    err = client.post("/train", data={"topic": "__custom__", "custom_topic": "sleep apnea", "audience": "clinicians",
+                                      "sources_form": "1", "runner": "local"}).get_data(as_text=True)
+    assert "select at least one training data source" in err
+
+    # Upload + custom topic + local GPU
+    body = ("Sleep apnea leaflet " + " ".join(["apnea"] * 2100)).encode()
+    r = client.post("/train", data={
+        "topic": "__custom__", "custom_topic": "sleep apnea", "keywords": "apnea, cpap",
+        "audience": "patients", "sources_form": "1", "use_pubmed": "1", "n": "2000",
+        "runner": "local", "upload_mode": "add", "upload_ok": "1",
+        "upload": (io.BytesIO(body), "apnea.txt"),
+    }, content_type="multipart/form-data")
+    assert r.status_code == 303 and r.headers["Location"].endswith("/train/sleep_apnea")
+    assert "--extra_data" in captured[0] and "--keywords" in captured[0]
+    job_html = client.get("/train/sleep_apnea").get_data(as_text=True)
+    assert "Start on local GPU" in job_html and "NVIDIA RTX 5060 Ti" in job_html
+
+
+def test_train_lora_helpers(monkeypatch):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import train_lora
+
+    tr, val = train_lora.split_heldout([f"doc {i}" for i in range(10)], seed=0)
+    assert len(val) == 1 and len(tr) == 9
+    tr1, val1 = train_lora.split_heldout([" ".join([f"w{i}" for i in range(20)])])
+    assert len(tr1) == 1 and len(val1) == 1
+
+    class FakeDS(list):
+        column_names = ["question", "answer"]
+
+    monkeypatch.setattr(train_lora, "load_dataset", lambda repo, split="train": FakeDS([
+        {"question": "What is asthma?", "answer": "Asthma is a chronic lung condition affecting airways."},
+        {"question": "Short?", "answer": "x"},
+    ]))
+    docs = train_lora.load_hf_docs("fake/repo", max_docs=5)
+    assert len(docs) == 1 and docs[0].startswith("What is asthma?")

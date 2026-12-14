@@ -1,8 +1,8 @@
-"""Train page backend: start a topic-adapter run on Kaggle, read its live log for progress, install the result.
+"""Train page backend: start a topic-adapter run on local GPU or Kaggle, track progress, install kept adapters.
 
 State lives in JOBS (one JSON per topic) next to the adapters, so on Modal both sit on the volume.
 """
-import json, os, re, shutil, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +28,37 @@ CATALOG = [
 TOPICS = {slug: (term, test, n) for slug, term, test, n in CATALOG}
 STEPS = ["Queued on Kaggle", "Download PubMed abstracts", "Score the base model", "Train the LoRA adapter",
          "Score the adapter", "Keep or discard", "Live on Ask"]
+STEPS_LOCAL = ["Start on local GPU", "Prepare training data", "Score the base model", "Train the LoRA adapter",
+               "Score the adapter", "Keep or discard", "Live on Ask"]
+_PROCS = {}
+
+
+def has_local_gpu():
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def local_gpu_name():
+    try:
+        import torch
+        return torch.cuda.get_device_name(0) if torch.cuda.is_available() else ""
+    except Exception:
+        return ""
+
+
+def steps_for(job):
+    return STEPS_LOCAL if (job or {}).get("runner") == "local" else STEPS
+
+
+def local_out_dir(slug):
+    return VOLUME / "local_runs" / slug
+
+
+def local_log_path(slug):
+    return JOBS / f"{slug}.log"
 
 
 def _api():
@@ -66,7 +97,7 @@ SLUG_RE = re.compile(r"[a-z0-9_]{1,40}")
 
 
 def all_jobs():
-    """Catalog topics (None = never started), then custom topics started from the New domain page."""
+    """Catalog topics (None = never started), then custom topics started from /train or /new."""
     jobs = {slug: load(slug) for slug in TOPICS}
     for f in sorted(JOBS.glob("*.json")):
         jobs.setdefault(f.stem, load(f.stem))
@@ -74,7 +105,7 @@ def all_jobs():
 
 
 def busy():
-    """Topic of the run in progress, if any: one Kaggle run at a time."""
+    """Topic of the run in progress, if any: one run at a time."""
     return next((s for s, j in all_jobs().items() if j and j["state"] == "running"), None)
 
 
@@ -101,9 +132,34 @@ def _push_upload(api, slug, upload):
     raise RuntimeError("Kaggle is still processing the uploaded file; try Start training again in a minute")
 
 
-def start(slug, api=None, term=None, test=None, audience="patients", upload=None, upload_mode="add"):
-    """Catalog topic by slug, or a custom topic with its PubMed term and MedQuAD test word (checked by the caller).
-    upload: path of a checked upload (web/uploads.py), sent to Kaggle with the run."""
+def _spawn_local(cmd, log_path):
+    """Launch train_lora.py locally with stdout/stderr streamed to log_path."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "USE_HUB_KERNELS": "NO"}
+    logf = open(log_path, "w", encoding="utf-8")
+    try:
+        return subprocess.Popen(cmd, cwd=str(ROOT), stdout=logf, stderr=subprocess.STDOUT, env=env)
+    finally:
+        logf.close()
+
+
+def _pid_alive(pid):
+    if not pid:
+        return False
+    if os.name == "nt":
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+        return str(pid) in r.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def start(slug, api=None, term=None, test=None, audience="patients", upload=None, upload_mode="add",
+          runner=None, use_pubmed=True, use_medlineplus=True, hf_dataset="", hf_column="",
+          n=20000, epochs=1, lr=2e-4, ctx=512, keywords="", launcher=None):
+    """Start a topic-adapter run on local GPU or Kaggle."""
     if slug in TOPICS:
         term, test, _ = TOPICS[slug]
     elif not (SLUG_RE.fullmatch(slug) and term and test):
@@ -112,8 +168,61 @@ def start(slug, api=None, term=None, test=None, audience="patients", upload=None
         raise ValueError("bad audience")
     if upload_mode not in ("add", "only"):
         raise ValueError("bad upload mode")
+    runner = runner or "kaggle"
+    if runner not in ("local", "kaggle"):
+        raise ValueError("bad runner")
     if busy():
         raise RuntimeError(f"{busy()} is still training; one run at a time")
+
+    hf_dataset = (hf_dataset or "").strip()
+    hf_column = (hf_column or "").strip()
+    keywords = (keywords or "").strip()
+    n = max(100, min(50000, int(n)))
+    epochs = max(0.5, min(10.0, float(epochs)))
+    lr = float(lr)
+    ctx = max(128, min(1024, int(ctx)))
+
+    if runner == "local":
+        only_upload = bool(upload) and upload_mode == "only"
+        has_sources = bool(upload) or (not only_upload and (use_pubmed or (audience == "patients" and use_medlineplus) or hf_dataset))
+        if not has_sources:
+            raise ValueError("select at least one training data source")
+        out_dir = local_out_dir(slug)
+        shutil.rmtree(out_dir, ignore_errors=True)
+        cmd = [sys.executable, "-u", str(ROOT / "train_lora.py"),
+               "--disease", term, "--test_term", test, "--audience", audience,
+               "--n", str(n), "--lr", str(lr), "--epochs", str(epochs), "--ctx", str(ctx),
+               "--out", str(out_dir)]
+        if not use_pubmed:
+            cmd.append("--no_pubmed")
+        if not use_medlineplus:
+            cmd.append("--no_medlineplus")
+        if hf_dataset:
+            cmd += ["--hf_dataset", hf_dataset]
+            if hf_column:
+                cmd += ["--hf_column", hf_column]
+        if upload:
+            cmd += ["--extra_data", str(upload), "--extra_mode", upload_mode]
+        if keywords:
+            cmd += ["--keywords", keywords]
+        proc = (launcher or _spawn_local)(cmd, local_log_path(slug))
+        _PROCS[slug] = proc
+        job = {
+            "topic": slug, "runner": "local", "kernel": local_gpu_name() or "local GPU",
+            "pid": getattr(proc, "pid", None), "state": "running", "started": time.strftime("%Y-%m-%d %H:%M"),
+            "term": term, "test_word": test, "audience": audience,
+            "upload_mode": upload_mode if upload else None,
+            "n": n, "epochs": epochs, "ctx": ctx,
+            "use_pubmed": bool(use_pubmed and not only_upload),
+            "use_medlineplus": bool(use_medlineplus and audience == "patients" and not only_upload),
+            "hf_dataset": hf_dataset if not only_upload else None,
+        }
+        save(job)
+        return job
+
+    if hf_dataset or not use_pubmed or (audience == "patients" and not use_medlineplus):
+        raise ValueError("custom data sources (HF dataset or toggling PubMed/MedlinePlus) require Local GPU")
+
     entry = (slug, term, test, audience, upload_mode) if upload else (slug, term, test, audience)
     # the runner's TOPICS literal may span lines: replace through the closing bracket
     code = re.sub(r"^TOPICS = \[.*?\]$", f"TOPICS = [{entry!r}]", RUNNER.read_text(encoding="utf-8"),
@@ -129,32 +238,91 @@ def start(slug, api=None, term=None, test=None, audience="patients", upload=None
         Path(d, "run.py").write_text(code, encoding="utf-8")
         Path(d, "kernel-metadata.json").write_text(json.dumps(meta), encoding="utf-8")
         api.kernels_push(d)
-    job = {"topic": slug, "kernel": meta["id"], "state": "running", "started": time.strftime("%Y-%m-%d %H:%M"),
+    job = {"topic": slug, "runner": "kaggle", "kernel": meta["id"], "state": "running", "started": time.strftime("%Y-%m-%d %H:%M"),
            "term": term, "test_word": test, "audience": audience, "upload_mode": upload_mode if upload else None}
     save(job)
     return job
 
 
-def progress(log, kaggle_status):
-    """(index of the current step, detail text) from the Kaggle status and the live log."""
-    if "QUEUED" in kaggle_status or not log:
+def progress(log, kaggle_status, target_n=20000):
+    """(index of the current step, detail text) from status and the live log."""
+    if "QUEUED" in kaggle_status:
         return 0, "waiting for a free GPU"
+    if not log:
+        return (0, "starting on local GPU") if kaggle_status == "LOCAL" else (0, "waiting for a free GPU")
     if "ADAPTED" in log:
         return 5, "comparing scores"
     if "trainable params" in log:
         bars = re.findall(r"(\d+)/(\d+) \[", log.split("trainable params")[-1])
         return 3, f"step {bars[-1][0]} of {bars[-1][1]}" if bars else "starting"
     if "train docs:" in log:
-        return 2, "perplexity on the MedQuAD answers and general English"
+        return 2, "scoring base model perplexity"
     fetched = re.findall(r"fetched (\d+) abstracts", log)
-    return 1, f"{fetched[-1]} of 20000" if fetched else "starting"
+    if fetched:
+        return 1, f"{fetched[-1]} of {target_n}"
+    if any(k in log for k in ("HF dataset", "uploaded docs:", "MedlinePlus")):
+        return 1, "preparing selected data"
+    return 1, "starting"
+
+
+def _install_result(job, out_dir):
+    """Read metrics.json from out_dir, copy kept adapter into VOLUME/adapters/<slug>, and update job state."""
+    slug = job["topic"]
+    m = json.loads((out_dir / "metrics.json").read_text(encoding="utf-8"))
+    job["metrics"] = {k: {x: m[k][x] for x in ("answer_ppl", "general_ppl")} for k in ("base", "adapted")}
+    job["test_questions"], job["keep"] = m["test_questions"], m["keep"]
+    job["eval_mode"] = m.get("eval_mode", "medquad")
+    if m["keep"]:
+        dest = VOLUME / "adapters" / slug
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True)
+        for f in ("adapter_config.json", "adapter_model.safetensors", "topic.json"):
+            shutil.copy(out_dir / "adapter" / f, dest / f)
+    job["state"] = "kept" if job["keep"] else "discarded"
+    save(job)
+    import ask  # new adapter: reload the model with it on the next question
+    ask.topics.cache_clear()
+    ask.model.cache_clear()
+    return job
+
+
+def _refresh_local(job):
+    slug = job["topic"]
+    log_path = local_log_path(slug)
+    log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    proc = _PROCS.get(slug)
+    rc = proc.poll() if proc is not None else (None if _pid_alive(job.get("pid")) else 0)
+    if rc is None:
+        step, job["detail"] = progress(log, "LOCAL", target_n=job.get("n", 20000))
+        if step != job.get("step"):
+            job["step"] = step
+            save({k: v for k, v in job.items() if k != "detail"})
+        job["log_tail"] = "\n".join(log.splitlines()[-20:])
+        return job
+
+    _PROCS.pop(slug, None)
+    out_dir = local_out_dir(slug)
+    if rc != 0 or not (out_dir / "metrics.json").exists():
+        tail = " | ".join(l.strip() for l in log.splitlines()[-5:] if l.strip())
+        job.update(state="failed", error=f"Local training failed (exit {rc})" + (f": {tail}" if tail else ""))
+        save(job)
+        return job
+    return _install_result(job, out_dir)
 
 
 def refresh(slug, api=None):
-    """Poll Kaggle for a running job; when it ends, install a kept adapter. Returns the job with live fields."""
+    """Poll local process or Kaggle for a running job; when it ends, install a kept adapter."""
     job = load(slug)
-    if not job or job["state"] != "running":
+    if not job:
+        return None
+    if job["state"] != "running":
+        if job.get("runner") == "local" and local_log_path(slug).exists():
+            log = local_log_path(slug).read_text(encoding="utf-8", errors="replace")
+            job["log_tail"] = "\n".join(log.splitlines()[-20:])
         return job
+    if job.get("runner") == "local":
+        return _refresh_local(job)
+
     api = api or _api()
     r = api.kernels_status(job["kernel"])
     status = str(r.status)  # e.g. KernelWorkerStatus.RUNNING
@@ -184,18 +352,4 @@ def finish(job, api):
             job.update(state="failed", error="the run finished without results (training failed); see the log on Kaggle")
             save(job)
             return job
-        m = json.loads((out / "metrics.json").read_text(encoding="utf-8"))
-        job["metrics"] = {k: {x: m[k][x] for x in ("answer_ppl", "general_ppl")} for k in ("base", "adapted")}
-        job["test_questions"], job["keep"] = m["test_questions"], m["keep"]
-        if m["keep"]:
-            dest = VOLUME / "adapters" / slug
-            shutil.rmtree(dest, ignore_errors=True)
-            dest.mkdir(parents=True)
-            for f in ("adapter_config.json", "adapter_model.safetensors", "topic.json"):
-                shutil.copy(out / "adapter" / f, dest / f)
-    job["state"] = "kept" if job["keep"] else "discarded"
-    save(job)
-    import ask  # new adapter: reload the model with it on the next question
-    ask.topics.cache_clear()
-    ask.model.cache_clear()
-    return job
+        return _install_result(job, out)

@@ -158,14 +158,39 @@ NEW_FORM = """
   <ul>{% for r in job.recipe_review.reasons or [] %}<li>{{ r }}</li>{% endfor %}{% for r in job.recipe_review.suggestions or [] %}<li>Suggestion: {{ r }}</li>{% endfor %}</ul>
  {% endif %}
  {% if job.can_train %}
- <form method="post" action="/new/start"><input type="hidden" name="job" value="{{ job_id }}">
+ <form method="post" action="/new/start"><input type="hidden" name="job" value="{{ job_id }}"><input type="hidden" name="sources_form" value="1">
+  <fieldset><legend>Where &amp; what to train</legend>
+   <label><input type="radio" name="runner" value="local" {{ 'checked' if has_gpu else 'disabled' }}> Local GPU{% if gpu_name %} ({{ gpu_name }}){% else %} (none detected){% endif %}</label>
+   <label><input type="radio" name="runner" value="kaggle" {{ 'checked' if not has_gpu }}> Kaggle (cloud GPU)</label><br>
+   <label><input type="checkbox" name="use_pubmed" value="1" checked> PubMed abstracts</label>
+   {% if audience == 'patients' %}<label><input type="checkbox" name="use_medlineplus" value="1" checked> MedlinePlus plain-English pages</label>{% endif %}
+   <label>Max abstracts <select name="n"><option value="2000">2,000 (fast)</option><option value="5000">5,000</option><option value="20000" selected>20,000 (full)</option></select></label>
+   <label>Epochs <select name="epochs"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select></label>
+  </fieldset>
   <button type="submit" style="padding:.4rem .8rem">Start training</button></form>
- <p class="muted">Trains on Kaggle (about an hour). Test questions: MedQuAD questions containing "{{ job.test_word }}".
- {% if audience == 'patients' %}Training adds plain-English MedlinePlus pages to the abstracts.{% endif %}</p>
+ <p class="muted">Test questions: MedQuAD questions containing "{{ job.test_word }}" (or a 10% held-out split if fewer than 10 match).
+ {% if audience == 'patients' %}Plain-English MedlinePlus pages can be included alongside abstracts.{% endif %}</p>
  {% else %}<p class="fail">Not trainable as is: {{ job.why_not }}</p>{% endif %}
 {% endif %}"""
 
 DISEASE_RE = re.compile(r"[A-Za-z0-9 \-',()]{2,80}")
+
+
+def _parse_upload_from_request():
+    """Validate optional uploaded training text from request.files['upload']. Returns (docs, mode) or (None, mode)."""
+    up_mode = request.form.get("upload_mode", "add")
+    f = request.files.get("upload")
+    if not (f and f.filename):
+        return None, up_mode
+    up_docs = uploads.parse(f.filename, f.read())
+    found = uploads.pii_found(up_docs)
+    if found:
+        raise ValueError("it looks like it contains personal data (" + ", ".join(found) + "). Remove it and upload again")
+    if request.form.get("upload_ok") != "1":
+        raise ValueError("tick the box to confirm it has no personal or patient data")
+    if up_mode not in ("add", "only"):
+        raise ValueError("choose how to use the file")
+    return up_docs, up_mode
 
 
 @app.route("/new", methods=["GET", "POST"])
@@ -174,17 +199,9 @@ def new_domain():
     audience = request.form.get("audience", "patients")
     job = job_id = error = None
     up_docs, up_mode = None, request.form.get("upload_mode", "add")
-    f = request.files.get("upload")
-    if request.method == "POST" and f and f.filename:  # check the file first: fail fast, before slow searches
+    if request.method == "POST":  # check the file first: fail fast, before slow searches
         try:
-            up_docs = uploads.parse(f.filename, f.read())
-            found = uploads.pii_found(up_docs)
-            if found:
-                raise ValueError("it looks like it contains personal data (" + ", ".join(found) + "). Remove it and upload again")
-            if request.form.get("upload_ok") != "1":
-                raise ValueError("tick the box to confirm it has no personal or patient data")
-            if up_mode not in ("add", "only"):
-                raise ValueError("choose how to use the file")
+            up_docs, up_mode = _parse_upload_from_request()
         except ValueError as e:
             error = f"File not used: {e}."
     if request.method == "POST" and not error:
@@ -235,32 +252,79 @@ def new_domain():
                 job_id = path.stem
                 if up_docs is not None:  # on the volume: start_custom sends it to Kaggle with the run
                     uploads.save(train_mod.VOLUME / "uploads" / f"{job_id}.txt", up_docs)
-    body = render_template_string(NEW_FORM, disease=disease, audience=audience, job=job, job_id=job_id, error=error)
+    body = render_template_string(NEW_FORM, disease=disease, audience=audience, job=job, job_id=job_id, error=error,
+                                  has_gpu=train_mod.has_local_gpu(), gpu_name=train_mod.local_gpu_name())
     return render_template_string(LAYOUT, title="New domain", body=body)
 
 
 TRAIN = """
 <h1>Train a topic adapter</h1>
-<p>Pick a topic. Training runs on Kaggle's free GPU (about an hour, plus any queue): PubMed abstracts for the topic,
-LoRA on Qwen3-0.6B, then a test on MedQuAD answers. A kept adapter goes live on Ask automatically.</p>
+<p>Choose a topic and what data to train on (LoRA on Qwen3-0.6B). A kept adapter goes live on Ask automatically.</p>
 {% if error %}<p class="fail" role="alert">{{ error }}</p>{% endif %}
-<form method="post">
-<table><caption class="muted">One run at a time. Test questions: MedQuAD questions about the topic.</caption>
+<form method="post" enctype="multipart/form-data">
+<input type="hidden" name="sources_form" value="1">
+<table><caption class="muted">One run at a time. Catalog topics have MedQuAD test questions; custom topics fall back to a 10% validation split if needed.</caption>
 <thead><tr><th scope="col">Choose</th><th scope="col">Topic</th><th scope="col">PubMed search</th><th scope="col">Test questions</th><th scope="col">Status</th></tr></thead>
 <tbody>{% for slug, term, test, n in catalog %}{% set j = jobs[slug] %}<tr>
  <td><input type="radio" name="topic" id="t-{{ slug }}" value="{{ slug }}" {{ 'disabled' if busy }} required></td>
  <th scope="row"><label for="t-{{ slug }}">{{ slug.replace('_', ' ') }}</label></th><td>"{{ term }}"</td><td class="num">{{ n }}</td>
  <td>{% if j %}<a href="/train/{{ slug }}">{{ j.state }}</a>{% elif slug in live %}<span class="pass">live</span>{% else %}<span class="muted">not trained</span>{% endif %}</td>
-</tr>{% endfor %}</tbody></table>
-<button type="submit" style="padding:.4rem .8rem" {{ 'disabled' if busy }}>Plan and start training</button>
-{% if busy %}<span class="muted"> <a href="/train/{{ busy }}">{{ busy.replace('_', ' ') }}</a> is training.</span>{% endif %}
+</tr>{% endfor %}
+<tr>
+ <td><input type="radio" name="topic" id="t-custom" value="__custom__" {{ 'disabled' if busy }} required></td>
+ <th scope="row"><label for="t-custom">Custom topic</label></th>
+ <td colspan="3">
+  <input type="text" name="custom_topic" placeholder="e.g. migraine, sleep apnea, cardiology" maxlength="80" style="width:48%;padding:.25rem">
+  <input type="text" name="keywords" placeholder="routing keywords (optional, comma-separated)" maxlength="120" style="width:48%;padding:.25rem">
+ </td>
+</tr></tbody></table>
+
+<fieldset><legend>What to train on</legend>
+ <p>Audience:
+  <label><input type="radio" name="audience" value="patients" checked> Patients (plain English)</label>
+  <label><input type="radio" name="audience" value="clinicians"> Clinicians</label>
+ </p>
+ <p>
+  <label><input type="checkbox" name="use_pubmed" value="1" checked> PubMed abstracts</label>
+  <label style="margin-left:.6rem">Max abstracts:
+   <select name="n"><option value="2000">2,000 (fast)</option><option value="5000" selected>5,000</option><option value="20000">20,000 (full)</option></select>
+  </label>
+  <label style="margin-left:.8rem"><input type="checkbox" name="use_medlineplus" value="1" checked> MedlinePlus pages (patients)</label>
+ </p>
+ <p>
+  <label for="hf_dataset">Hugging Face dataset (optional):</label>
+  <input id="hf_dataset" name="hf_dataset" placeholder="e.g. keivalya/MedQuad-MedicalQnADataset" style="width:36%;padding:.25rem">
+  <input name="hf_column" placeholder="text column (optional)" style="width:20%;padding:.25rem">
+ </p>
+ <p>
+  <label for="train-upload">Upload your own file (.txt, .csv, .jsonl):</label>
+  <input type="file" id="train-upload" name="upload" accept=".txt,.csv,.jsonl">
+  <label><input type="radio" name="upload_mode" value="add" checked> Add to selected sources</label>
+  <label><input type="radio" name="upload_mode" value="only"> Train on file only</label><br>
+  <label><input type="checkbox" name="upload_ok" value="1"> The file has <b>no personal or patient data</b>, and I'm allowed to use this text.</label>
+ </p>
+</fieldset>
+
+<fieldset><legend>Where &amp; how to train</legend>
+ <label><input type="radio" name="runner" value="local" {{ 'checked' if has_gpu else 'disabled' }}> Local GPU{% if gpu_name %} ({{ gpu_name }}){% else %} (none detected){% endif %}</label>
+ <label style="margin-left:.8rem"><input type="radio" name="runner" value="kaggle" {{ 'checked' if not has_gpu }}> Kaggle (cloud GPU)</label>
+ <label style="margin-left:1rem">Epochs:
+  <select name="epochs"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select>
+ </label>
+ <label style="margin-left:.6rem">Context:
+  <select name="ctx"><option value="512" selected>512</option><option value="256">256</option></select>
+ </label>
+</fieldset>
+
+<p><button type="submit" style="padding:.4rem .8rem" {{ 'disabled' if busy }}>Plan and start training</button>
+{% if busy %}<span class="muted"> <a href="/train/{{ busy }}">{{ busy.replace('_', ' ') }}</a> is training.</span>{% endif %}</p>
 </form>
-{% if custom %}<h2>Your own topics</h2><ul>{% for slug, j in custom %}<li><a href="/train/{{ slug }}">{{ j.term or slug }}</a>: {{ j.state }}</li>{% endfor %}</ul>{% endif %}
-<p>Other topic? <a href="/new">Check its scope and data, then start training</a> (reviewer, spelling fix, data sources).</p>"""
+{% if custom %}<h2>Your own topics</h2><ul>{% for slug, j in custom %}<li><a href="/train/{{ slug }}">{{ j.term or slug }}</a>: {{ j.state }} ({{ j.runner or 'kaggle' }})</li>{% endfor %}</ul>{% endif %}
+<p>Want AI scope review &amp; dataset suggestions first? <a href="/new">Check scope and data on New domain</a>.</p>"""
 
 TRAIN_JOB = """
 <h1>Training: {{ name }}</h1>
-<p class="muted">Kaggle notebook <code>{{ job.kernel }}</code>, started {{ job.started }}.
+<p class="muted">{{ 'Local GPU' if job.runner == 'local' else 'Kaggle notebook' }} <code>{{ job.kernel }}</code>, started {{ job.started }}.
 {% if job.state == 'running' %}This page refreshes every 20 seconds; you can close it, training keeps going.{% endif %}</p>
 <ol class="steps" aria-live="polite">{% for s in steps %}<li>
  {% if loop.index0 < cur %}✓ {{ s }}
@@ -268,11 +332,12 @@ TRAIN_JOB = """
  {% elif loop.index0 == cur %}<span class="fail">✗ {{ s }}</span>
  {% else %}<span class="muted">○ {{ s }}</span>{% endif %}</li>{% endfor %}</ol>
 {% if job.error %}<p class="fail" role="alert">{{ job.error }}</p>{% endif %}
-{% if job.metrics %}<table><thead><tr><th scope="col"></th><th scope="col">Topic answer ppl</th><th scope="col">General ppl</th></tr></thead><tbody>
+{% if job.metrics %}<table><thead><tr><th scope="col"></th><th scope="col">{{ 'Held-out validation ppl' if job.eval_mode == 'heldout_val' else 'Topic answer ppl' }}</th><th scope="col">General ppl</th></tr></thead><tbody>
  <tr><th scope="row">Base Qwen3-0.6B</th><td class="num">{{ '%.2f' % job.metrics.base.answer_ppl }}</td><td class="num">{{ '%.2f' % job.metrics.base.general_ppl }}</td></tr>
  <tr><th scope="row">With adapter</th><td class="num">{{ '%.2f' % job.metrics.adapted.answer_ppl }}</td><td class="num">{{ '%.2f' % job.metrics.adapted.general_ppl }}</td></tr>
-</tbody></table><p>{{ job.test_questions }} test questions. {% if job.keep %}<span class="pass">Kept: live on <a href="/ask">Ask</a>.</span>
+</tbody></table><p>{{ job.test_questions }} {{ 'validation docs' if job.eval_mode == 'heldout_val' else 'test questions' }}. {% if job.keep %}<span class="pass">Kept: live on <a href="/ask">Ask</a>.</span>
 {% else %}<span class="fail">Discarded</span>: it didn't beat the base model, or general English got more than 10% worse.{% endif %}</p>{% endif %}
+{% if job.log_tail %}<details {{ 'open' if job.state == 'running' or job.state == 'failed' }}><summary>Live training log (last 20 lines)</summary><pre>{{ job.log_tail }}</pre></details>{% endif %}
 <p><a href="/train">Back to topics</a>{% if job.state in ('failed', 'discarded') %} (you can start it again there){% endif %}</p>"""
 
 
@@ -280,18 +345,59 @@ TRAIN_JOB = """
 def train_page():
     error = None
     if request.method == "POST":
-        slug = request.form.get("topic", "")
-        if slug not in train_mod.TOPICS:
+        topic = request.form.get("topic", "")
+        sources_form = "sources_form" in request.form
+        use_pubmed = ("use_pubmed" in request.form) if sources_form else True
+        use_medlineplus = ("use_medlineplus" in request.form) if sources_form else True
+        audience = request.form.get("audience", "patients")
+        runner = request.form.get("runner", "kaggle")
+        hf_dataset = request.form.get("hf_dataset", "").strip()
+        hf_column = request.form.get("hf_column", "").strip()
+        keywords = request.form.get("keywords", "").strip()
+        n = int(request.form.get("n", 20000) or 20000)
+        epochs = float(request.form.get("epochs", 1) or 1)
+        ctx = int(request.form.get("ctx", 512) or 512)
+
+        if topic != "__custom__" and topic not in train_mod.TOPICS:
             abort(400)
+
         try:
-            train_mod.start(slug)
+            up_docs, up_mode = _parse_upload_from_request()
+            if topic == "__custom__":
+                custom_topic = request.form.get("custom_topic", "").strip()
+                if not DISEASE_RE.fullmatch(custom_topic):
+                    raise ValueError("Enter a custom topic (2-80 letters, numbers, spaces or - ' , ( )).")
+                slug = re.sub(r"[^a-z0-9]+", "_", custom_topic.lower()).strip("_")[:40]
+                if not slug:
+                    raise ValueError("Custom topic must contain letters or numbers.")
+                if slug in train_mod.TOPICS:
+                    slug = f"{slug[:33]}_custom"
+                first_kw = next((k.strip().lower() for k in keywords.split(",") if k.strip()), "")
+                test_word = first_kw or re.sub(r"^type [12] ", "", custom_topic.lower())
+                term = custom_topic
+            else:
+                slug, term, test_word = topic, None, None
+
+            up_path = None
+            if up_docs is not None:
+                up_path = train_mod.VOLUME / "uploads" / f"{slug}.txt"
+                uploads.save(up_path, up_docs)
+
+            train_mod.start(
+                slug, term=term, test=test_word, audience=audience,
+                upload=up_path, upload_mode=up_mode, runner=runner,
+                use_pubmed=use_pubmed, use_medlineplus=use_medlineplus,
+                hf_dataset=hf_dataset, hf_column=hf_column,
+                n=n, epochs=epochs, ctx=ctx, keywords=keywords,
+            )
             return redirect(f"/train/{slug}", 303)
-        except Exception as e:  # busy, or Kaggle refused (token, quota): show it
+        except Exception as e:  # validation error, busy, or runner refused
             error = f"Could not start: {e}"[:300]
     jobs = train_mod.all_jobs()
     custom = [(k, j) for k, j in jobs.items() if k not in train_mod.TOPICS and j]
     body = render_template_string(TRAIN, catalog=train_mod.CATALOG, jobs=jobs, busy=train_mod.busy(), custom=custom,
-                                  live=set(ask.topics()), error=error)
+                                  live=set(ask.topics()), error=error,
+                                  has_gpu=train_mod.has_local_gpu(), gpu_name=train_mod.local_gpu_name())
     return render_template_string(LAYOUT, title="Train", body=body)
 
 
@@ -308,7 +414,7 @@ def train_job(slug):
     if not job:
         abort(404)
     cur = {"kept": 7, "discarded": 5}.get(job["state"], job.get("step", 0))
-    body = render_template_string(TRAIN_JOB, job=job, name=slug.replace("_", " "), steps=train_mod.STEPS, cur=cur)
+    body = render_template_string(TRAIN_JOB, job=job, name=slug.replace("_", " "), steps=train_mod.steps_for(job), cur=cur)
     page = render_template_string(LAYOUT, title="Training", body=body)
     return page.replace("<head>", '<head><meta http-equiv="refresh" content="20">', 1) if job["state"] == "running" else page
 
@@ -324,14 +430,21 @@ def start_custom():
     if not rv.get("can_train"):  # re-check server side: the button is only hidden
         abort(400)
     slug = job_id.replace("-", "_")[:40]
+    sources_form = "sources_form" in request.form
+    use_pubmed = ("use_pubmed" in request.form) if sources_form else True
+    use_medlineplus = ("use_medlineplus" in request.form) if sources_form else True
+    runner = request.form.get("runner", "kaggle")
+    n = int(request.form.get("n", 20000) or 20000)
+    epochs = float(request.form.get("epochs", 1) or 1)
     try:
         up = rv.get("upload")
         up_path = train_mod.VOLUME / "uploads" / f"{job_id}.txt"
         if up and not up_path.is_file():
             raise RuntimeError("the uploaded file is gone; check the topic again with the file")
         train_mod.start(slug, term=data["scope"]["disease"], test=rv["test_word"], audience=data["scope"]["audience"],
-                        upload=up_path if up else None, upload_mode=(up or {}).get("mode", "add"))
-    except Exception as e:  # busy, or Kaggle refused
+                        upload=up_path if up else None, upload_mode=(up or {}).get("mode", "add"),
+                        runner=runner, use_pubmed=use_pubmed, use_medlineplus=use_medlineplus, n=n, epochs=epochs)
+    except Exception as e:  # busy, or runner refused
         body = render_template_string("<h1>Could not start</h1><p class=\"fail\">{{ e }}</p><p><a href=\"/train\">Train page</a></p>", e=str(e)[:300])
         return render_template_string(LAYOUT, title="Train", body=body)
     data["status"] = "training"

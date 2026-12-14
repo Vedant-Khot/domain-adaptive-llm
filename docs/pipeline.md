@@ -67,7 +67,7 @@ python web/app.py   →  http://127.0.0.1:5000
 |---|---|---|
 | Results (`/`) | ✅ | Reads `results.json`; green/red against the targets; GPT-2 runs plus the topic-adapter table |
 | Ask (`/ask`) | ✅ | BM25 search (`web/ask.py`) over the v5 abstracts, top 3 as sources; Qwen3-0.6B answers. A topic adapter is used when the question names its topic (D20), or pick one / none in the Adapter menu |
-| Train (`/train`) | ✅ | Pick a topic from the catalog (`web/train.py` `CATALOG`) → a Kaggle notebook `<user>/lora-<topic>` is pushed with that topic → a step loader reads Kaggle's live log every 20 s (queue, download, base score, training step X of Y, adapter score, keep) → a kept adapter is copied to the volume and goes live on Ask. One run at a time |
+| Train (`/train`) | ✅ | Pick a catalog topic or enter a custom topic, choose data sources (PubMed count, MedlinePlus, Hugging Face dataset, or uploaded `.txt`/`.csv`/`.jsonl`) and training settings (`epochs`, `ctx`), and run either on **Local GPU** (`train_lora.py` subprocess with live log streaming) or **Kaggle**. Kept adapters install into `kaggle_out_v5/adapters/` and go live on Ask |
 | New domain (`/new`) | ✅ | Scope check for a topic outside the catalog: reviewer + data sources + recipe (linked from Train) |
 | Docs (`/docs/...`) | ✅ | Renders `docs/*.md`; paths outside `docs/` are refused |
 
