@@ -66,8 +66,8 @@ python web/app.py   →  http://127.0.0.1:5000
 | Page | Status | How it works |
 |---|---|---|
 | Results (`/`) | ✅ | Reads `results.json`; green/red against the targets; GPT-2 runs plus the topic-adapter table |
-| Ask (`/ask`) | ✅ | BM25 search (`web/ask.py`) over the v5 abstracts, top 3 as sources; Qwen3-0.6B answers. A topic adapter is used when the question names its topic (D20), or pick one / none in the Adapter menu |
-| Train (`/train`) | ✅ | Pick a catalog topic or enter a custom topic, choose data sources (PubMed count, MedlinePlus, Hugging Face dataset, or uploaded `.txt`/`.csv`/`.jsonl`) and training settings (`epochs`, `ctx`), and run either on **Local GPU** (`train_lora.py` subprocess with live log streaming) or **Kaggle**. Kept adapters install into `kaggle_out_v5/adapters/` and go live on Ask |
+| Ask (`/ask`) | ✅ | Dynamic per-topic **hybrid RAG** (`web/ask.py`: chunking + BM25 + `BAAI/bge-small-en-v1.5` embeddings combined via RRF) over the active topic's corpus (`kaggle_out_v5/corpora/<topic>.txt`) and the general v5 abstracts, top 3 as sources; **Qwen3-1.7B** (on GPU `bf16` when available) answers with the routed topic LoRA adapter (keyword match + semantic similarity fallback, filtering adapters to `Qwen3-1.7B`) |
+| Train (`/train`) | ✅ | Pick a catalog topic or enter a custom topic, choose data sources (PubMed count, MedlinePlus, Hugging Face dataset, or uploaded `.txt`/`.csv`/`.jsonl`), optionally enable **Stage 2 Q&A tuning (`--sft`)** and training settings (`epochs`, `ctx`), and run either on **Local GPU** (`train_lora.py` subprocess with live log streaming) or **Kaggle**. Kept adapters install into `kaggle_out_v5/adapters/` and go live on Ask |
 | New domain (`/new`) | ✅ | Scope check for a topic outside the catalog: reviewer + data sources + recipe (linked from Train) |
 | Docs (`/docs/...`) | ✅ | Renders `docs/*.md`; paths outside `docs/` are refused |
 

@@ -14,6 +14,7 @@ Goal: take a GPT-2 model, implemented from scratch in `llm_core/`, and adapt it 
 | [qa.md](qa.md) | Questions asked during the project and their answers |
 | [glossary.md](glossary.md) | Key terms: perplexity, forgetting, LoRA, tokens, epochs… |
 | [next-steps.md](next-steps.md) | Open questions and the agreed order of work |
+| [research-topics.md](research-topics.md) | Controllable levers, LoRA-on-LoRA trade-offs, metrics guide, and 5 teammate research tracks |
 
 ## Current status (2026-12-11)
 

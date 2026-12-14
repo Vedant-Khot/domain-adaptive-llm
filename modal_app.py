@@ -16,7 +16,7 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .pip_install("torch", index_url="https://download.pytorch.org/whl/cpu")
     .pip_install("flask", "markdown", "tiktoken", "transformers>=4.51", "huggingface_hub", "peft", "kaggle>=2.2", "six")  # kaggle: Train page starts runs
-    .run_commands("python -c \"from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-0.6B')\"")  # bake weights into the image
+    .run_commands("python -c \"from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-1.7B')\"")  # bake weights into the image
     .add_local_dir("llm_core", f"{APP_DIR}/llm_core")
     .add_local_dir("web", f"{APP_DIR}/web")
     .add_local_dir("docs", f"{APP_DIR}/docs")

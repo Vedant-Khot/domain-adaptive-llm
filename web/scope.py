@@ -10,7 +10,7 @@ JOBS = ROOT / "jobs"
 HF_QA_CANDIDATES = ["keivalya/MedQuad-MedicalQnADataset", "qiaojin/PubMedQA"]
 DOCS_CAP = 20000          # most docs fetched per source
 TOKENS_PER_DOC = 300      # rough average for an abstract / topic page
-T4_TOKENS_PER_SEC = 1500  # rough LoRA throughput for Qwen3-0.6B on a T4; refine after the first real run
+T4_TOKENS_PER_SEC = 750   # rough LoRA throughput for Qwen3-1.7B on a T4; faster on local RTX 5060 Ti
 
 
 def pubmed_count(disease, synonyms=()):
@@ -63,7 +63,7 @@ def decide(scope, sources):
     docs = min(pubmed, DOCS_CAP) + sum(min(s["count"] or 0, DOCS_CAP) for s in sources if s["source"] == "MedlinePlus topics")
     tokens = docs * TOKENS_PER_DOC
     return {
-        "base": "Qwen/Qwen3-0.6B", "method": "LoRA (r=16, alpha=32)", "lr": 2e-4, "epochs": 1,
+        "base": "Qwen/Qwen3-1.7B", "method": "LoRA (r=16, alpha=32)", "lr": 2e-4, "epochs": 1,
         "train_docs": docs, "train_tokens": tokens,
         "gpu_hours_estimate": round(tokens / T4_TOKENS_PER_SEC / 3600 + 0.3, 1),  # + setup/eval overhead
         "rag": "on (BM25, top 3)", "skip_training": pubmed < 2_000,

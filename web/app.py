@@ -85,12 +85,12 @@ ASK = """
  <option value="none" {{ 'selected' if pick == 'none' }}>None (base model)</option></select>
  <button type="submit" style="padding:.4rem .8rem">Ask</button>
 </form>
-<p class="muted">Model: Qwen3-0.6B{% if q %} + {{ topic + ' adapter' if topic else 'no adapter (no trained topic in the question)' }}{% else %}, plus a topic adapter when the question names a trained topic{% endif %}. Search: BM25 over 19,876 PubMed abstracts.
+<p class="muted">Model: Qwen3-1.7B{% if q %} + {{ topic + ' adapter' if topic else 'no adapter (no matching topic in the question)' }}{% else %}, plus a matching topic adapter (keyword + semantic routing){% endif %}. Search: {{ rag_info }}.
 Small model: check the sources. Not medical advice.</p>
 {% if q %}
  <h2>Answer</h2><p>{{ a or '(no answer)' }}</p>
  <h2>Sources</h2>
- {% for s in sources %}<details {{ 'open' if loop.first }}><summary>{{ s.split('\\n')[0] }}</summary><p>{{ s }}</p></details>
+ {% for s in sources %}<details {{ 'open' if loop.first }}><summary>{{ s.split('\\n')[0][:120] }}</summary><p>{{ s }}</p></details>
  {% else %}<p>No matching abstracts.</p>{% endfor %}
 {% endif %}"""
 
@@ -98,11 +98,12 @@ Small model: check the sources. Not medical advice.</p>
 @app.route("/ask", methods=["GET", "POST"])
 def ask_page():
     q = request.form.get("q", "").strip()[:300]
-    sources = ask.index().search(q) if q else []
     topics, pick = list(ask.topics()), request.form.get("topic", "")
     topic = pick if pick in topics else None if pick == "none" else (ask.route(q) if q else None)
+    sources = ask.search_sources(q, topic=topic) if q else []
     a = ask.answer(q, sources, topic) if q else ""
-    body = render_template_string(ASK, q=q, a=a, sources=sources, topic=topic, topics=topics, pick=pick)
+    rag_info = "hybrid per-topic + general RAG" if topic and ask.topic_index(topic) else "BM25 + dense RAG over medical corpus"
+    body = render_template_string(ASK, q=q, a=a, sources=sources, topic=topic, topics=topics, pick=pick, rag_info=rag_info)
     return render_template_string(LAYOUT, title="Ask", body=body)
 
 NEW_FORM = """
@@ -166,6 +167,7 @@ NEW_FORM = """
    {% if audience == 'patients' %}<label><input type="checkbox" name="use_medlineplus" value="1" checked> MedlinePlus plain-English pages</label>{% endif %}
    <label>Max abstracts <select name="n"><option value="2000">2,000 (fast)</option><option value="5000">5,000</option><option value="20000" selected>20,000 (full)</option></select></label>
    <label>Epochs <select name="epochs"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option></select></label>
+   <label><input type="checkbox" name="sft" value="1" checked> Stage 2 Q&amp;A tuning (SFT)</label>
   </fieldset>
   <button type="submit" style="padding:.4rem .8rem">Start training</button></form>
  <p class="muted">Test questions: MedQuAD questions containing "{{ job.test_word }}" (or a 10% held-out split if fewer than 10 match).
@@ -177,12 +179,13 @@ DISEASE_RE = re.compile(r"[A-Za-z0-9 \-',()]{2,80}")
 
 
 def _parse_upload_from_request():
-    """Validate optional uploaded training text from request.files['upload']. Returns (docs, mode) or (None, mode)."""
+    """Validate optional uploaded training text from request.files['upload']. Returns (docs, mode, qa_pairs)."""
     up_mode = request.form.get("upload_mode", "add")
     f = request.files.get("upload")
     if not (f and f.filename):
-        return None, up_mode
-    up_docs = uploads.parse(f.filename, f.read())
+        return None, up_mode, []
+    raw = f.read()
+    up_docs = uploads.parse(f.filename, raw)
     found = uploads.pii_found(up_docs)
     if found:
         raise ValueError("it looks like it contains personal data (" + ", ".join(found) + "). Remove it and upload again")
@@ -190,7 +193,7 @@ def _parse_upload_from_request():
         raise ValueError("tick the box to confirm it has no personal or patient data")
     if up_mode not in ("add", "only"):
         raise ValueError("choose how to use the file")
-    return up_docs, up_mode
+    return up_docs, up_mode, uploads.parse_qa(f.filename, raw)
 
 
 @app.route("/new", methods=["GET", "POST"])
@@ -198,10 +201,10 @@ def new_domain():
     disease = request.form.get("disease", "").strip()
     audience = request.form.get("audience", "patients")
     job = job_id = error = None
-    up_docs, up_mode = None, request.form.get("upload_mode", "add")
+    up_docs, up_mode, up_qa = None, request.form.get("upload_mode", "add"), []
     if request.method == "POST":  # check the file first: fail fast, before slow searches
         try:
-            up_docs, up_mode = _parse_upload_from_request()
+            up_docs, up_mode, up_qa = _parse_upload_from_request()
         except ValueError as e:
             error = f"File not used: {e}."
     if request.method == "POST" and not error:
@@ -250,8 +253,10 @@ def new_domain():
                      "corrected_from", "test_word", "can_train", "why_not", "upload")})
                 job.update(sources=sources, recipe=recipe, warnings=warnings)
                 job_id = path.stem
-                if up_docs is not None:  # on the volume: start_custom sends it to Kaggle with the run
+                if up_docs is not None:  # on the volume: start_custom sends it to Kaggle or local GPU with the run
                     uploads.save(train_mod.VOLUME / "uploads" / f"{job_id}.txt", up_docs)
+                    if up_qa:
+                        uploads.save_sft(train_mod.VOLUME / "uploads" / f"{job_id}_sft.jsonl", up_qa)
     body = render_template_string(NEW_FORM, disease=disease, audience=audience, job=job, job_id=job_id, error=error,
                                   has_gpu=train_mod.has_local_gpu(), gpu_name=train_mod.local_gpu_name())
     return render_template_string(LAYOUT, title="New domain", body=body)
@@ -259,7 +264,7 @@ def new_domain():
 
 TRAIN = """
 <h1>Train a topic adapter</h1>
-<p>Choose a topic and what data to train on (LoRA on Qwen3-0.6B). A kept adapter goes live on Ask automatically.</p>
+<p>Choose a topic and what data to train on (LoRA on Qwen3-1.7B). A kept adapter goes live on Ask automatically.</p>
 {% if error %}<p class="fail" role="alert">{{ error }}</p>{% endif %}
 <form method="post" enctype="multipart/form-data">
 <input type="hidden" name="sources_form" value="1">
@@ -314,6 +319,7 @@ TRAIN = """
  <label style="margin-left:.6rem">Context:
   <select name="ctx"><option value="512" selected>512</option><option value="256">256</option></select>
  </label>
+ <label style="margin-left:.8rem"><input type="checkbox" name="sft" value="1" checked> Stage 2 Q&amp;A tuning (SFT)</label>
 </fieldset>
 
 <p><button type="submit" style="padding:.4rem .8rem" {{ 'disabled' if busy }}>Plan and start training</button>
@@ -333,9 +339,9 @@ TRAIN_JOB = """
  {% else %}<span class="muted">○ {{ s }}</span>{% endif %}</li>{% endfor %}</ol>
 {% if job.error %}<p class="fail" role="alert">{{ job.error }}</p>{% endif %}
 {% if job.metrics %}<table><thead><tr><th scope="col"></th><th scope="col">{{ 'Held-out validation ppl' if job.eval_mode == 'heldout_val' else 'Topic answer ppl' }}</th><th scope="col">General ppl</th></tr></thead><tbody>
- <tr><th scope="row">Base Qwen3-0.6B</th><td class="num">{{ '%.2f' % job.metrics.base.answer_ppl }}</td><td class="num">{{ '%.2f' % job.metrics.base.general_ppl }}</td></tr>
+ <tr><th scope="row">Base {{ (job.base_model or 'Qwen/Qwen3-1.7B').split('/')[-1] }}</th><td class="num">{{ '%.2f' % job.metrics.base.answer_ppl }}</td><td class="num">{{ '%.2f' % job.metrics.base.general_ppl }}</td></tr>
  <tr><th scope="row">With adapter</th><td class="num">{{ '%.2f' % job.metrics.adapted.answer_ppl }}</td><td class="num">{{ '%.2f' % job.metrics.adapted.general_ppl }}</td></tr>
-</tbody></table><p>{{ job.test_questions }} {{ 'validation docs' if job.eval_mode == 'heldout_val' else 'test questions' }}. {% if job.keep %}<span class="pass">Kept: live on <a href="/ask">Ask</a>.</span>
+</tbody></table><p>{{ job.test_questions }} {{ 'validation docs' if job.eval_mode == 'heldout_val' else 'test questions' }}{% if job.sft_examples %} · {{ job.sft_examples }} Q&amp;A SFT pairs{% endif %}. {% if job.keep %}<span class="pass">Kept: live on <a href="/ask">Ask</a>.</span>
 {% else %}<span class="fail">Discarded</span>: it didn't beat the base model, or general English got more than 10% worse.{% endif %}</p>{% endif %}
 {% if job.log_tail %}<details {{ 'open' if job.state == 'running' or job.state == 'failed' }}><summary>Live training log (last 20 lines)</summary><pre>{{ job.log_tail }}</pre></details>{% endif %}
 <p><a href="/train">Back to topics</a>{% if job.state in ('failed', 'discarded') %} (you can start it again there){% endif %}</p>"""
@@ -357,12 +363,13 @@ def train_page():
         n = int(request.form.get("n", 20000) or 20000)
         epochs = float(request.form.get("epochs", 1) or 1)
         ctx = int(request.form.get("ctx", 512) or 512)
+        sft = ("sft" in request.form) if sources_form else False
 
         if topic != "__custom__" and topic not in train_mod.TOPICS:
             abort(400)
 
         try:
-            up_docs, up_mode = _parse_upload_from_request()
+            up_docs, up_mode, up_qa = _parse_upload_from_request()
             if topic == "__custom__":
                 custom_topic = request.form.get("custom_topic", "").strip()
                 if not DISEASE_RE.fullmatch(custom_topic):
@@ -378,10 +385,13 @@ def train_page():
             else:
                 slug, term, test_word = topic, None, None
 
-            up_path = None
+            up_path = sft_path = None
             if up_docs is not None:
                 up_path = train_mod.VOLUME / "uploads" / f"{slug}.txt"
                 uploads.save(up_path, up_docs)
+                if up_qa:
+                    sft_path = train_mod.VOLUME / "uploads" / f"{slug}_sft.jsonl"
+                    uploads.save_sft(sft_path, up_qa)
 
             train_mod.start(
                 slug, term=term, test=test_word, audience=audience,
@@ -389,6 +399,7 @@ def train_page():
                 use_pubmed=use_pubmed, use_medlineplus=use_medlineplus,
                 hf_dataset=hf_dataset, hf_column=hf_column,
                 n=n, epochs=epochs, ctx=ctx, keywords=keywords,
+                sft=(sft and runner == "local"), sft_data=sft_path,
             )
             return redirect(f"/train/{slug}", 303)
         except Exception as e:  # validation error, busy, or runner refused
@@ -436,14 +447,17 @@ def start_custom():
     runner = request.form.get("runner", "kaggle")
     n = int(request.form.get("n", 20000) or 20000)
     epochs = float(request.form.get("epochs", 1) or 1)
+    sft = ("sft" in request.form) if sources_form else False
     try:
         up = rv.get("upload")
         up_path = train_mod.VOLUME / "uploads" / f"{job_id}.txt"
+        sft_path = train_mod.VOLUME / "uploads" / f"{job_id}_sft.jsonl"
         if up and not up_path.is_file():
             raise RuntimeError("the uploaded file is gone; check the topic again with the file")
         train_mod.start(slug, term=data["scope"]["disease"], test=rv["test_word"], audience=data["scope"]["audience"],
                         upload=up_path if up else None, upload_mode=(up or {}).get("mode", "add"),
-                        runner=runner, use_pubmed=use_pubmed, use_medlineplus=use_medlineplus, n=n, epochs=epochs)
+                        runner=runner, use_pubmed=use_pubmed, use_medlineplus=use_medlineplus, n=n, epochs=epochs,
+                        sft=(sft and runner == "local"), sft_data=sft_path if sft_path.is_file() else None)
     except Exception as e:  # busy, or runner refused
         body = render_template_string("<h1>Could not start</h1><p class=\"fail\">{{ e }}</p><p><a href=\"/train\">Train page</a></p>", e=str(e)[:300])
         return render_template_string(LAYOUT, title="Train", body=body)

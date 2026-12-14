@@ -1,10 +1,10 @@
-"""LoRA continued pretraining of Qwen3-0.6B on selected domain data, then base-vs-adapted evaluation.
+"""LoRA continued pretraining (+ optional Stage 2 Q&A SFT) of Qwen3-1.7B on selected domain data.
 
 Test set: MedQuAD Q&A about the topic when >= 10 matching questions exist; otherwise a 10% held-out validation split.
 Metrics (lower is better):
   answer_ppl   perplexity on MedQuAD reference answers (or held-out validation text when <10 MedQuAD matches)
   general_ppl  perplexity on general English (forgetting check)
-Outputs: <out>/adapter/ (LoRA weights + topic.json), <out>/metrics.json
+Outputs: <out>/adapter/ (LoRA weights + topic.json), <out>/corpus.txt, <out>/metrics.json
 """
 import argparse, html, json, math, os, random, re, subprocess, sys, urllib.parse, urllib.request
 from pathlib import Path
@@ -16,8 +16,13 @@ from peft import LoraConfig, get_peft_model
 from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForLanguageModeling,
                           Trainer, TrainingArguments)
 
-MODEL = "Qwen/Qwen3-0.6B"
+MODEL = "Qwen/Qwen3-1.7B"
 TEXT_COLUMNS = ("text", "content", "body", "abstract", "article", "document", "passage")
+ASK_SYSTEM = (
+    "You are a careful medical assistant. Answer briefly in plain English. "
+    "Use the numbered PubMed abstracts only if relevant and cite them like [1]; ignore irrelevant ones without "
+    "mentioning them. If none cover the question, answer from general medical knowledge and say so."
+)
 
 
 def parse_args(argv=None):
@@ -36,6 +41,11 @@ def parse_args(argv=None):
     p.add_argument("--hf_column", default="", help="text column in Hugging Face dataset (auto-detected if empty)")
     p.add_argument("--hf_max_docs", type=int, default=5000, help="maximum documents to take from Hugging Face dataset")
     p.add_argument("--keywords", default="", help="comma-separated routing keywords for topic.json")
+    p.add_argument("--sft", action="store_true", help="Stage 2: follow CPT with Q&A instruction tuning (SFT)")
+    p.add_argument("--sft_epochs", type=float, default=1.0, help="Stage 2 SFT epochs")
+    p.add_argument("--sft_lr", type=float, default=1e-4, help="Stage 2 SFT learning rate")
+    p.add_argument("--sft_max", type=int, default=1000, help="maximum Stage 2 Q&A pairs")
+    p.add_argument("--sft_data", default="", help="optional JSONL of {question, answer, context?} for Stage 2 SFT")
     p.add_argument("--n", type=int, default=20000)
     p.add_argument("--lr", type=float, default=2e-4)
     p.add_argument("--epochs", type=float, default=1)
@@ -108,6 +118,93 @@ def split_heldout(docs, seed=0):
     words = items[0].split()
     cut = max(1, int(len(words) * 0.9))
     return [" ".join(words[:cut])], [" ".join(words[cut:]) or items[0]]
+
+
+def build_sft_pairs(disease, test_term, test_grams, extra_qa_path="", medquad_extra=(), max_examples=1000):
+    """Gather leak-filtered structured (question, answer, context) tuples for Stage 2 SFT."""
+    pairs = []
+    seen_q = set()
+
+    def _add(q, a, ctx=""):
+        q, a, ctx = str(q or "").strip(), str(a or "").strip(), str(ctx or "").strip()
+        if not q or len(a) < 15 or q.lower() in seen_q:
+            return
+        if test_grams and (ngrams(a) & test_grams):
+            return
+        seen_q.add(q.lower())
+        pairs.append({"question": q, "answer": a[:1800], "context": ctx[:1500]})
+
+    if extra_qa_path and Path(extra_qa_path).is_file():
+        for line in Path(extra_qa_path).read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                _add(row.get("question"), row.get("answer"), row.get("context", ""))
+
+    for r in medquad_extra:
+        _add(r.get("Question"), r.get("Answer"))
+
+    # Add PubMedQA (topic-matching first, then general RAG-citation examples up to max_examples)
+    try:
+        pqa = load_dataset("qiaojin/PubMedQA", "pqa_labeled", split="train")
+        terms = {w for w in (disease.lower(), test_term.lower()) if w}
+        topic_rows, other_rows = [], []
+        for r in pqa:
+            ctx = " ".join((r.get("context") or {}).get("contexts") or [])
+            q, ans = r.get("question") or "", r.get("long_answer") or ""
+            if any(t in q.lower() or t in ctx.lower() for t in terms):
+                topic_rows.append((q, ans, ctx))
+            else:
+                other_rows.append((q, ans, ctx))
+        for q, ans, ctx in topic_rows:
+            _add(q, f"{ans} [1]" if ctx else ans, ctx)
+        for q, ans, ctx in other_rows[:300]:  # general RAG grounding + citation style replay
+            if len(pairs) >= max_examples:
+                break
+            _add(q, f"{ans} [1]" if ctx else ans, ctx)
+    except Exception as e:
+        print(f"PubMedQA SFT source skipped ({type(e).__name__})", flush=True)
+
+    return pairs[:max_examples]
+
+
+def encode_sft_examples(pairs, tok, max_len=768):
+    """Format SFT pairs in Qwen chat template, masking prompt tokens with -100 so loss trains answers only."""
+    encoded = []
+    for p in pairs:
+        if p["context"]:
+            msgs = [
+                {"role": "system", "content": ASK_SYSTEM},
+                {"role": "user", "content": f"Abstracts:\n[1] {p['context']}\n\nQuestion: {p['question']}"},
+            ]
+        else:
+            msgs = [{"role": "user", "content": p["question"]}]
+        prompt_text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        full_text = tok.apply_chat_template(msgs + [{"role": "assistant", "content": p["answer"]}],
+                                            tokenize=False, add_generation_prompt=False, enable_thinking=False)
+        prompt_ids = tok(prompt_text, add_special_tokens=False).input_ids
+        full_ids = tok(full_text, add_special_tokens=False).input_ids[:max_len]
+        if len(full_ids) <= len(prompt_ids) + 2:
+            continue
+        labels = [-100] * len(prompt_ids) + full_ids[len(prompt_ids):]
+        encoded.append({"input_ids": full_ids, "labels": labels})
+    return encoded
+
+
+def sft_collator(pad_id):
+    def collate(features):
+        max_len = max(len(f["input_ids"]) for f in features)
+        input_ids, attention_mask, labels = [], [], []
+        for f in features:
+            pad = max_len - len(f["input_ids"])
+            input_ids.append(f["input_ids"] + [pad_id] * pad)
+            attention_mask.append([1] * len(f["input_ids"]) + [0] * pad)
+            labels.append(f["labels"] + [-100] * pad)
+        return {
+            "input_ids": torch.tensor(input_ids, dtype=torch.long),
+            "attention_mask": torch.tensor(attention_mask, dtype=torch.long),
+            "labels": torch.tensor(labels, dtype=torch.long),
+        }
+    return collate
 
 
 def chunk_ppl(model, tok, text, device, max_len=1024):
@@ -183,9 +280,11 @@ def main(argv=None):
 
     # 2. Test set (MedQuAD if >= 10 matching questions, else 10% held-out validation split)
     qa = load_medquad(a.test_term)
+    medquad_extra = []
     if len(qa) >= 10:
         random.Random(0).shuffle(qa)
         test = qa[:150]
+        medquad_extra = qa[150:]
         eval_mode = "medquad"
         test_grams = set().union(*(ngrams(r["Answer"]) for r in qa))
     else:
@@ -223,6 +322,7 @@ def main(argv=None):
 
     docs = list(dict.fromkeys(docs))  # never repeat the same paper/page more than once
     assert docs, "no training documents found from the selected sources"
+    (out / "corpus.txt").write_text("<|endoftext|>".join(docs), encoding="utf-8")  # saved for per-topic RAG
     val_docs = []
     if eval_mode == "heldout_val":
         docs, val_docs = split_heldout(docs, seed=0)
@@ -233,8 +333,14 @@ def main(argv=None):
     print(f"train docs: {len(docs)}  test questions: {test_count} ({eval_mode})", flush=True)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    use_fp16 = torch.cuda.is_available() and not use_bf16
+    load_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if use_fp16 else torch.float32)
+
     tok = AutoTokenizer.from_pretrained(MODEL)
-    model = AutoModelForCausalLM.from_pretrained(MODEL, torch_dtype=torch.float32).to(device)
+    if tok.pad_token_id is None:
+        tok.pad_token_id = tok.eos_token_id
+    model = AutoModelForCausalLM.from_pretrained(MODEL, torch_dtype=load_dtype).to(device)
     general_text = Path(a.general).read_text(encoding="utf-8")
 
     def score_domain(m):
@@ -247,32 +353,66 @@ def main(argv=None):
     }
     print("BASE", {k: v for k, v in base.items() if k != "samples"}, flush=True)
 
-    # 3. LoRA training on packed documents
+    # 3. Stage 1: LoRA continued pretraining on packed domain documents
     model = get_peft_model(model, LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, task_type="CAUSAL_LM",
                                              target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
                                                              "gate_proj", "up_proj", "down_proj"]))
+    if torch.cuda.is_available():
+        model.enable_input_require_grads()  # required with gradient_checkpointing on frozen base + LoRA
     model.print_trainable_parameters()
     ids = tok(f"{tok.eos_token}".join(docs)).input_ids
     blocks = [ids[i:i + a.ctx] for i in range(0, len(ids) - a.ctx, a.ctx)]
     if not blocks:
         blocks = [ids[i:i + a.ctx] for i in range(0, len(ids), a.ctx) if len(ids[i:i + a.ctx]) >= 16]
     assert blocks, "not enough tokens to form a training block"
-    train = Dataset.from_dict({"input_ids": blocks})
+    train_ds = Dataset.from_dict({"input_ids": blocks})
     args = TrainingArguments(
         output_dir=str(out / "ckpt"),
         per_device_train_batch_size=2,
-        gradient_accumulation_steps=8,  # same 16 per step; 4 hit OOM on a T4
+        gradient_accumulation_steps=8,
         learning_rate=a.lr,
         num_train_epochs=a.epochs,
-        fp16=torch.cuda.is_available(),
+        bf16=use_bf16,
+        fp16=use_fp16,
+        gradient_checkpointing=torch.cuda.is_available(),
+        gradient_checkpointing_kwargs={"use_reentrant": False} if torch.cuda.is_available() else None,
         logging_steps=50,
         save_strategy="no",
         report_to=[],
         lr_scheduler_type="cosine",
         warmup_steps=max(1, int(0.03 * len(blocks) * a.epochs // 16)),
     )
-    Trainer(model=model, args=args, train_dataset=train,
+    Trainer(model=model, args=args, train_dataset=train_ds,
             data_collator=DataCollatorForLanguageModeling(tok, mlm=False)).train()
+
+    # 3b. Optional Stage 2: Q&A instruction tuning (SFT) on structured pairs
+    sft_used = 0
+    if a.sft:
+        sft_pairs = build_sft_pairs(a.disease, a.test_term, test_grams, a.sft_data, medquad_extra, a.sft_max)
+        sft_rows = encode_sft_examples(sft_pairs, tok, max_len=max(a.ctx, 768))
+        if sft_rows:
+            sft_used = len(sft_rows)
+            print(f"Stage 2 SFT: training on {sft_used} Q&A pairs", flush=True)
+            sft_args = TrainingArguments(
+                output_dir=str(out / "ckpt_sft"),
+                per_device_train_batch_size=2,
+                gradient_accumulation_steps=8,
+                learning_rate=a.sft_lr,
+                num_train_epochs=a.sft_epochs,
+                bf16=use_bf16,
+                fp16=use_fp16,
+                gradient_checkpointing=torch.cuda.is_available(),
+                gradient_checkpointing_kwargs={"use_reentrant": False} if torch.cuda.is_available() else None,
+                logging_steps=25,
+                save_strategy="no",
+                report_to=[],
+                lr_scheduler_type="cosine",
+                warmup_steps=max(1, int(0.05 * len(sft_rows) * a.sft_epochs // 16)),
+            )
+            Trainer(model=model, args=sft_args, train_dataset=sft_rows,
+                    data_collator=sft_collator(tok.pad_token_id)).train()
+        else:
+            print("Stage 2 SFT: no structured Q&A pairs available; skipping", flush=True)
 
     adapted = {
         "answer_ppl": score_domain(model),
@@ -284,7 +424,9 @@ def main(argv=None):
     kws = [k.strip().lower() for k in a.keywords.split(",") if k.strip()] if a.keywords.strip() else []
     if not kws:
         kws = sorted({k for k in (a.test_term.strip().lower(), a.disease.lower().removeprefix("type 2 ").removeprefix("type 1 ")) if k})
-    (out / "adapter" / "topic.json").write_text(json.dumps({"keywords": kws}), encoding="utf-8")
+    topic_meta = {"base_model": MODEL, "disease": a.disease, "keywords": kws,
+                  "description": f"{a.disease}: {', '.join(kws)}"}
+    (out / "adapter" / "topic.json").write_text(json.dumps(topic_meta), encoding="utf-8")
 
     # 4. Keep only if better: domain perplexity improves and general English rises < 10%
     keep = adapted["answer_ppl"] < base["answer_ppl"] and adapted["general_ppl"] < base["general_ppl"] * 1.10
@@ -294,6 +436,7 @@ def main(argv=None):
         "eval_mode": eval_mode,
         "train_docs": len(docs),
         "train_tokens": len(ids),
+        "sft_examples": sft_used,
         "test_questions": test_count,
         "audience": a.audience,
         "pubmed_used": use_pubmed,

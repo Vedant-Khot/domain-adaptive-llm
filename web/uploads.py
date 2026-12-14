@@ -72,3 +72,27 @@ def summary(docs):
 def save(path, docs):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("<|endoftext|>".join(docs), encoding="utf-8")  # same format as data/domain/train.txt
+
+
+def parse_qa(filename, data):
+    """Extract structured {question, answer, context?} rows if .csv/.jsonl has question+answer columns."""
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext not in ("csv", "jsonl"):
+        return []
+    text = data.decode("utf-8-sig")
+    rows = list(csv.DictReader(io.StringIO(text))) if ext == "csv" else [
+        json.loads(line) for line in text.splitlines() if line.strip()
+    ]
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        low = {(k or "").strip().lower(): str(v or "").strip() for k, v in r.items()}
+        if low.get("question") and low.get("answer"):
+            out.append({"question": low["question"], "answer": low["answer"], "context": low.get("context", "")})
+    return out
+
+
+def save_sft(path, pairs):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(p) for p in pairs), encoding="utf-8")

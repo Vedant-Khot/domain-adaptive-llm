@@ -139,14 +139,49 @@ def test_route_picks_adapter_by_keyword(tmp_path, monkeypatch):
         (tmp_path / name).mkdir()
         (tmp_path / name / "topic.json").write_text(json.dumps({"keywords": kws}))
     monkeypatch.setattr(ask, "ADAPTERS", tmp_path)
-    ask.topics.cache_clear()
+    ask.clear_caches()
     try:
-        assert ask.route("Does metformin need insulin too?") == "diabetes"
-        assert ask.route("which inhaler for asthma") == "asthma"
-        assert ask.route("what causes a migraine") is None
-        assert ask.route("diabetic foot") is None  # whole words only
+        assert ask.route("Does metformin need insulin too?", semantic=False) == "diabetes"
+        assert ask.route("which inhaler for asthma", semantic=False) == "asthma"
+        assert ask.route("what causes a migraine", semantic=False) is None
+        assert ask.route("diabetic foot", semantic=False) is None  # whole words only in keyword mode
     finally:
-        ask.topics.cache_clear()
+        ask.clear_caches()
+
+
+def test_semantic_routing_and_base_model_filter(tmp_path, monkeypatch):
+    import json, torch
+    import ask
+
+    (tmp_path / "diabetes").mkdir()
+    (tmp_path / "diabetes" / "topic.json").write_text(json.dumps({
+        "base_model": ask.MODEL_ID, "keywords": ["diabetes", "insulin"], "description": "diabetes: diabetes, insulin"
+    }))
+    (tmp_path / "old_asthma").mkdir()
+    (tmp_path / "old_asthma" / "topic.json").write_text(json.dumps({"keywords": ["asthma"]}))
+    (tmp_path / "old_asthma" / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "Qwen/Qwen3-0.6B"}))
+
+    def fake_embed(texts):
+        out = []
+        for t in texts:
+            tl = t.lower()
+            if "diabet" in tl or "blood sugar" in tl:
+                out.append([1.0, 0.0, 0.0])
+            elif "migraine" in tl:
+                out.append([0.0, 0.0, 1.0])
+            else:
+                out.append([0.0, 1.0, 0.0])
+        return torch.tensor(out, dtype=torch.float32)
+
+    monkeypatch.setattr(ask, "ADAPTERS", tmp_path)
+    monkeypatch.setattr(ask, "_embedder", lambda: fake_embed)
+    ask.clear_caches()
+    try:
+        assert list(ask.topics()) == ["diabetes"]  # 0.6B adapter filtered out
+        assert ask.route("diabetic foot ulcer") == "diabetes"  # rescued semantically
+        assert ask.route("what causes a migraine") is None     # below similarity threshold
+    finally:
+        ask.clear_caches()
 
 
 def test_results_page_shows_adapters():
@@ -400,3 +435,79 @@ def test_train_lora_helpers(monkeypatch):
     ]))
     docs = train_lora.load_hf_docs("fake/repo", max_docs=5)
     assert len(docs) == 1 and docs[0].startswith("What is asthma?")
+
+
+def test_chunk_doc_and_hybrid_rag(tmp_path, monkeypatch):
+    import torch
+    import ask
+
+    assert ask.chunk_doc("short abstract") == ["short abstract"]
+    long_text = " ".join(f"word{i}" for i in range(400))
+    chunks = ask.chunk_doc(long_text, max_chars=500, overlap=80)
+    assert len(chunks) >= 3 and all(len(c) <= 500 for c in chunks)
+
+    # Dense embeddings rescue a query using synonyms not present in BM25 tokens
+    docs = ["Unrelated cardiology study", "Dyspnea management in chronic lung disease", "General nutrition guide"]
+
+    def fake_embed(texts):
+        out = []
+        for t in texts:
+            tl = t.lower()
+            if "dyspnea" in tl or "shortness of breath" in tl:
+                out.append([1.0, 0.0, 0.0])
+            else:
+                out.append([0.0, 1.0, 0.0])
+        return torch.tensor(out, dtype=torch.float32)
+
+    idx = ask.HybridIndex(docs, embed_fn=fake_embed, cache_path=tmp_path / "c.pt")
+    assert (tmp_path / "c.pt").exists()
+    hits = idx.search("shortness of breath", k=1)
+    assert hits == ["Dyspnea management in chronic lung disease"]
+
+    # Missing CORPUS files don't raise FileNotFoundError; per-topic corpus takes priority
+    monkeypatch.setattr(ask, "CORPUS", [tmp_path / "missing.txt"])
+    monkeypatch.setattr(ask, "CORPORA_DIR", tmp_path / "corpora")
+    monkeypatch.setattr(ask, "_embedder", lambda: None)
+    (tmp_path / "corpora").mkdir()
+    (tmp_path / "corpora" / "asthma.txt").write_text("Asthma inhaler guide<|endoftext|>General health tip", encoding="utf-8")
+    ask.clear_caches()
+    try:
+        assert ask.index().search("anything") == []
+        assert ask.search_sources("inhaler", topic="asthma", k=2) == ["Asthma inhaler guide"]
+    finally:
+        ask.clear_caches()
+
+
+def test_sft_helpers_and_qa_upload(monkeypatch, tmp_path):
+    import io, sys, uploads
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import train_lora
+
+    csv_data = ("question,answer\n" + "What is asthma?," + " ".join(["airway"] * 2100) + "\n").encode()
+    qa_pairs = uploads.parse_qa("qa.csv", csv_data)
+    assert len(qa_pairs) == 1 and qa_pairs[0]["question"] == "What is asthma?"
+
+    class FakeTok:
+        pad_token_id = 0
+        def apply_chat_template(self, msgs, tokenize=False, add_generation_prompt=False, enable_thinking=False):
+            return "|".join(f"{m['role']}:{m['content']}" for m in msgs) + ("|asst:" if add_generation_prompt else "")
+        def __call__(self, text, add_special_tokens=False):
+            ids = [ord(c) % 200 + 1 for c in text]
+            return type("T", (), {"input_ids": ids})()
+
+    rows = train_lora.encode_sft_examples([{"question": "Q?", "answer": "Answer text.", "context": "Ctx"}], FakeTok())
+    assert len(rows) == 1
+    assert rows[0]["labels"][0] == -100 and any(x != -100 for x in rows[0]["labels"])
+    batch = train_lora.sft_collator(0)(rows + [{"input_ids": [1, 2], "labels": [-100, 2]}])
+    assert batch["input_ids"].shape[0] == 2 and batch["labels"][1, -1] == -100
+
+    train = _train_tmp(monkeypatch, tmp_path)
+    captured = []
+    monkeypatch.setattr(train, "_spawn_local", lambda cmd, lp: captured.append(cmd) or _FakeProc(rc=None))
+    r = client.post("/train", data={
+        "topic": "asthma", "audience": "patients", "sources_form": "1", "use_pubmed": "1",
+        "sft": "1", "runner": "local", "upload_mode": "add", "upload_ok": "1",
+        "upload": (io.BytesIO(csv_data), "qa.csv"),
+    }, content_type="multipart/form-data")
+    assert r.status_code == 303
+    assert "--sft" in captured[0] and "--sft_data" in captured[0]

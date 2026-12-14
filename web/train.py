@@ -158,7 +158,7 @@ def _pid_alive(pid):
 
 def start(slug, api=None, term=None, test=None, audience="patients", upload=None, upload_mode="add",
           runner=None, use_pubmed=True, use_medlineplus=True, hf_dataset="", hf_column="",
-          n=20000, epochs=1, lr=2e-4, ctx=512, keywords="", launcher=None):
+          n=20000, epochs=1, lr=2e-4, ctx=512, keywords="", sft=False, sft_data=None, launcher=None):
     """Start a topic-adapter run on local GPU or Kaggle."""
     if slug in TOPICS:
         term, test, _ = TOPICS[slug]
@@ -203,16 +203,20 @@ def start(slug, api=None, term=None, test=None, audience="patients", upload=None
                 cmd += ["--hf_column", hf_column]
         if upload:
             cmd += ["--extra_data", str(upload), "--extra_mode", upload_mode]
+        if sft:
+            cmd.append("--sft")
+            if sft_data:
+                cmd += ["--sft_data", str(sft_data)]
         if keywords:
             cmd += ["--keywords", keywords]
         proc = (launcher or _spawn_local)(cmd, local_log_path(slug))
         _PROCS[slug] = proc
         job = {
-            "topic": slug, "runner": "local", "kernel": local_gpu_name() or "local GPU",
+            "topic": slug, "runner": "local", "base_model": "Qwen/Qwen3-1.7B", "kernel": local_gpu_name() or "local GPU",
             "pid": getattr(proc, "pid", None), "state": "running", "started": time.strftime("%Y-%m-%d %H:%M"),
             "term": term, "test_word": test, "audience": audience,
             "upload_mode": upload_mode if upload else None,
-            "n": n, "epochs": epochs, "ctx": ctx,
+            "n": n, "epochs": epochs, "ctx": ctx, "sft": bool(sft),
             "use_pubmed": bool(use_pubmed and not only_upload),
             "use_medlineplus": bool(use_medlineplus and audience == "patients" and not only_upload),
             "hf_dataset": hf_dataset if not only_upload else None,
@@ -252,6 +256,9 @@ def progress(log, kaggle_status, target_n=20000):
         return (0, "starting on local GPU") if kaggle_status == "LOCAL" else (0, "waiting for a free GPU")
     if "ADAPTED" in log:
         return 5, "comparing scores"
+    if "Stage 2 SFT:" in log:
+        bars = re.findall(r"(\d+)/(\d+) \[", log.split("Stage 2 SFT:")[-1])
+        return 3, f"Stage 2 Q&A SFT step {bars[-1][0]} of {bars[-1][1]}" if bars else "Stage 2 Q&A SFT"
     if "trainable params" in log:
         bars = re.findall(r"(\d+)/(\d+) \[", log.split("trainable params")[-1])
         return 3, f"step {bars[-1][0]} of {bars[-1][1]}" if bars else "starting"
@@ -272,17 +279,25 @@ def _install_result(job, out_dir):
     job["metrics"] = {k: {x: m[k][x] for x in ("answer_ppl", "general_ppl")} for k in ("base", "adapted")}
     job["test_questions"], job["keep"] = m["test_questions"], m["keep"]
     job["eval_mode"] = m.get("eval_mode", "medquad")
+    job["base_model"] = m.get("model", job.get("base_model", "Qwen/Qwen3-1.7B"))
+    job["sft_examples"] = m.get("sft_examples", 0)
     if m["keep"]:
         dest = VOLUME / "adapters" / slug
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
         for f in ("adapter_config.json", "adapter_model.safetensors", "topic.json"):
             shutil.copy(out_dir / "adapter" / f, dest / f)
+        corpus_src = out_dir / "corpus.txt"
+        if corpus_src.is_file():
+            corpora_dir = VOLUME / "corpora"
+            corpora_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy(corpus_src, corpora_dir / f"{slug}.txt")
     job["state"] = "kept" if job["keep"] else "discarded"
     save(job)
-    import ask  # new adapter: reload the model with it on the next question
+    import ask  # new adapter/corpus: reload on the next question
     ask.topics.cache_clear()
     ask.model.cache_clear()
+    ask.clear_caches()
     return job
 
 

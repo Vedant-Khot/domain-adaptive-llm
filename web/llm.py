@@ -40,14 +40,14 @@ def ask_json(system, user, timeout=60):
     raise RuntimeError("all reviewers failed: " + "; ".join(errors))
 
 
-SCOPE_SYSTEM = ("You review the scope for adapting a small (0.6B) medical language model. Judge if the scope is a "
+SCOPE_SYSTEM = ("You review the scope for adapting a small (1.7B) medical language model. Judge if the scope is a "
                 "single disease or topic (good), too broad, or unsafe as a core use (e.g. drug dosing, emergencies). "
                 'JSON keys: "verdict" ("ok"|"too_broad"|"unsafe"), "reason" (one sentence), '
                 '"narrower" (a better scope string, or null), "synonyms" (up to 4 PubMed title/abstract search terms '
                 'for the same topic, including the given one), "name" (the scope with spelling fixed, else as given), '
                 '"test_word" (one lowercase word or short phrase a patient question about this topic would contain, '
                 'e.g. "diabetes" for "type 2 diabetes").')
-RECIPE_SYSTEM = ("You review a training recipe for adapting Qwen3-0.6B with LoRA to a medical topic, given the scope, "
+RECIPE_SYSTEM = ("You review a training recipe for adapting Qwen3-1.7B with LoRA to a medical topic, given the scope, "
                  "verified data sources and rule-based recipe. Flag real problems only (data too small/large, license "
                  'issues, mismatch with audience). JSON keys: "verdict" ("approve"|"change"), '
                  '"reasons" (list of short strings), "suggestions" (list of short strings).')
