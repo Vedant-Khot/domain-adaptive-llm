@@ -31,6 +31,8 @@ STEPS = ["Queued on Kaggle", "Download PubMed abstracts", "Score the base model"
 
 
 def _api():
+    if os.environ.get("KAGGLE_API_KEY") and not os.environ.get("KAGGLE_API_TOKEN"):
+        os.environ["KAGGLE_API_TOKEN"] = os.environ["KAGGLE_API_KEY"]  # the name stored in the llm-keys secret
     from kaggle.api.kaggle_api_extended import KaggleApi  # lazy: importing `kaggle` itself authenticates
     api = KaggleApi()
     api.authenticate()
