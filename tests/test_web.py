@@ -72,10 +72,13 @@ def test_new_domain_flow_corrects_spelling_and_starts_training(monkeypatch, tmp_
                         "narrower": "type 2 diabetes self-management", "name": "type 2 diabetes", "test_word": "diabetes",
                         "synonyms": ["type 2 dibaties", "type 2 diabetes", "T2DM", "<bad>"]}, "groq"))
     monkeypatch.setattr(llm, "review_recipe", lambda *x: ({"verdict": "approve", "reasons": ["fine"], "suggestions": []}, "groq"))
+    monkeypatch.setattr(scope, "search_datasets", lambda d, w: [{"site": "Kaggle", "name": "Diabetes Health Indicators",
+                        "url": "https://www.kaggle.com/datasets/x/y", "license": "CC0", "popularity": "9 votes"}])
     html = client.post("/new", data={"disease": "type 2 dibaties", "audience": "patients"}).get_data(as_text=True)
     assert searched == [("type 2 diabetes", ["type 2 diabetes", "T2DM"])]  # fixed name used; typo and <bad> dropped
     assert 'spelling corrected from "type 2 dibaties"' in html and "Use this scope" in html
     assert "50,000" in html and "Start training" in html and "MedlinePlus" in html
+    assert "Diabetes Health Indicators" in html and "datasetsearch.research.google.com/search?query=type+2+diabetes" in html
     api = FakeKaggle()
     monkeypatch.setattr(train, "_api", lambda: api)
     r = client.post("/new/start", data={"job": "type-2-diabetes-patients"})
@@ -88,6 +91,7 @@ def test_new_domain_flow_corrects_spelling_and_starts_training(monkeypatch, tmp_
 
 def test_new_domain_blocks_training_when_reviewer_says_unsafe(monkeypatch, tmp_path):
     import scope, llm
+    monkeypatch.setattr(scope, "search_datasets", lambda d, w: [])  # no network in tests
     monkeypatch.setattr(scope, "JOBS", tmp_path)
     monkeypatch.setattr(scope, "find_data", lambda d, a, syn=(): _src(50_000, lic="mit"))
     monkeypatch.setattr(llm, "review_scope", lambda d, a: ({"verdict": "unsafe", "reason": "dosing"}, "groq"))
@@ -119,6 +123,7 @@ def test_reviewer_falls_back_to_mistral(monkeypatch):
 
 def test_new_domain_works_without_reviewer(monkeypatch, tmp_path):
     import llm, scope
+    monkeypatch.setattr(scope, "search_datasets", lambda d, w: [])  # no network in tests
     monkeypatch.setattr(scope, "JOBS", tmp_path)
     monkeypatch.setattr(scope, "find_data", lambda d, a, syn=(): _src(50_000, lic="mit"))
     def down(*a):
@@ -219,3 +224,15 @@ def test_train_pages(tmp_path, monkeypatch):
     assert "800 of 20000" in html and 'http-equiv="refresh"' in html
     assert client.post("/train", data={"topic": "nope"}).status_code == 400
     assert client.get("/train/nope").status_code == 404
+
+
+def test_search_datasets_filters_off_topic_and_survives_failures(monkeypatch):
+    import scope, train, types, huggingface_hub
+    hf = [types.SimpleNamespace(id="a/pima-diabetes", downloads=900, tags=["license:mit"]),
+          types.SimpleNamespace(id="b/covid-19", downloads=5000, tags=[])]
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_datasets", lambda self, **k: hf)
+    def no_kaggle():
+        raise RuntimeError("no token")
+    monkeypatch.setattr(train, "_api", no_kaggle)
+    got = scope.search_datasets("type 2 diabetes", "diabetes")
+    assert [g["name"] for g in got] == ["a/pima-diabetes"] and got[0]["license"] == "mit"

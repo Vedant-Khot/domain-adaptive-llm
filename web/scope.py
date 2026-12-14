@@ -80,3 +80,36 @@ def save_job(scope, sources, recipe, warnings, reviews=None):
     path.write_text(json.dumps({"scope": scope, "sources": sources, "recipe": recipe, "warnings": warnings,
                                 "reviews": reviews or {}, "status": "awaiting approval"}, indent=2, default=str), encoding="utf-8")
     return path
+
+
+def search_datasets(disease, word, n=5):
+    """Dataset suggestions from Hugging Face and Kaggle search, shown to the user only (never trained on automatically).
+    Kept only when the name mentions the topic word; each source fails on its own without breaking the page."""
+    word = word.lower()
+    found = []
+    try:
+        from huggingface_hub import HfApi
+        for d in HfApi().list_datasets(search=word, sort="downloads", limit=20):
+            if word in d.id.lower().replace("-", " ").replace("_", " "):
+                lic = next((t[8:] for t in (d.tags or []) if t.startswith("license:")), None)
+                found.append({"site": "Hugging Face", "name": d.id, "url": f"https://huggingface.co/datasets/{d.id}",
+                              "license": lic or "not stated", "popularity": f"{d.downloads or 0:,} downloads"})
+                if sum(f["site"] == "Hugging Face" for f in found) == n:
+                    break
+    except Exception:
+        pass
+    try:
+        import train  # reuses its Kaggle login (KAGGLE_API_KEY on Modal)
+        for d in train._api().dataset_list(search=disease)[:20]:
+            if word in f"{d.title} {d.subtitle or ''}".lower():
+                found.append({"site": "Kaggle", "name": d.title, "url": d.url, "license": d.license_name or "not stated",
+                              "popularity": f"{d.vote_count or 0:,} votes"})
+                if sum(f["site"] == "Kaggle" for f in found) == n:
+                    break
+    except Exception:
+        pass
+    return found
+
+
+def google_dataset_search_url(disease):
+    return "https://datasetsearch.research.google.com/search?" + urllib.parse.urlencode({"query": disease})

@@ -130,6 +130,12 @@ NEW_FORM = """
  {% for s in job.sources %}<tr><td>{{ s.source }}</td><td><code>{{ s.query }}</code>{% if s.examples %}<br><span class="muted">{{ s.examples|join(', ') }}</span>{% endif %}</td>
   <td class="{{ 'pass' if s.ok else 'fail' }}">{{ '{:,}'.format(s.count) if s.count is not none else ('exists' if s.ok else 'not found') }}</td><td>{{ s.license or '–' }}</td></tr>{% endfor %}
  </tbody></table>
+ <h2>Other datasets (suggestions)</h2>
+ <p class="muted">Found by keyword search; not checked and not used for training. Open one to judge it yourself.</p>
+ {% if job.suggestions %}<table><thead><tr><th scope="col">Site</th><th scope="col">Dataset</th><th scope="col">License</th><th scope="col">Popularity</th></tr></thead><tbody>
+ {% for d in job.suggestions %}<tr><td>{{ d.site }}</td><td><a href="{{ d.url }}" rel="noopener noreferrer" target="_blank">{{ d.name }}</a></td><td>{{ d.license }}</td><td class="num">{{ d.popularity }}</td></tr>{% endfor %}
+ </tbody></table>{% else %}<p class="muted">No matching datasets on Hugging Face or Kaggle.</p>{% endif %}
+ <p><a href="{{ job.google_url }}" rel="noopener noreferrer" target="_blank">Search Google Dataset Search for "{{ disease }}"</a> (opens in a new tab)</p>
  <h2>Recipe (rules)</h2>
  <ul>{% for k, v in job.recipe.items() %}<li><b>{{ k }}</b>: {{ '{:,}'.format(v) if v is number and v is not boolean and v > 999 else v }}</li>{% endfor %}</ul>
  {% for w in job.warnings %}<p class="fail">⚠ {{ w }}</p>{% endfor %}
@@ -184,6 +190,8 @@ def new_domain():
                 job["why_not"] = ("the reviewer judged it " + verdict.replace("_", " ") if verdict in ("too_broad", "unsafe")
                                   else "too little data for training" if recipe["skip_training"] else "")
                 job["can_train"] = not job["why_not"]
+                job["suggestions"] = scope_mod.search_datasets(disease, job["test_word"])
+                job["google_url"] = scope_mod.google_dataset_search_url(disease)
                 if job["scope_review"]:
                     try:
                         job["recipe_review"], job["recipe_provider"] = llm.review_recipe(sc, sources, recipe, warnings)
