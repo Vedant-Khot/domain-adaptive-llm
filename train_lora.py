@@ -215,14 +215,13 @@ def main(argv=None):
         pages = medlineplus(a.disease)
         clean = [pg for pg in pages if not test_grams or not (ngrams(pg) & test_grams)]
         if clean:
-            base_words = sum(len(d.split()) for d in docs)
-            rep = max(1, min(20, round(0.1 * base_words / sum(len(pg.split()) for pg in clean)))) if base_words else 1
-            docs += clean * rep
+            docs += clean
             mlp_used = len(clean)
-            print(f"MedlinePlus pages: {len(pages)} found, {len(clean)} kept, repeated x{rep}", flush=True)
+            print(f"MedlinePlus pages: {len(pages)} found, {len(clean)} kept (used once)", flush=True)
         else:
             print(f"MedlinePlus pages: {len(pages)} found, 0 kept", flush=True)
 
+    docs = list(dict.fromkeys(docs))  # never repeat the same paper/page more than once
     assert docs, "no training documents found from the selected sources"
     val_docs = []
     if eval_mode == "heldout_val":
