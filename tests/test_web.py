@@ -1,4 +1,5 @@
 import sys
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "web"))
@@ -128,3 +129,75 @@ def test_route_picks_adapter_by_keyword(tmp_path, monkeypatch):
 def test_results_page_shows_adapters():
     html = client.get("/").get_data(as_text=True)
     assert "Topic adapters" in html and "Heart failure" in html and "(-17%)" in html
+
+
+class FakeKaggle:
+    def __init__(self, status="RUNNING", log="", out=None):
+        self.status, self.log, self.out, self.pushed = status, log, out, []
+    def kernels_push(self, folder):
+        from pathlib import Path
+        self.pushed.append({f.name: f.read_text() for f in Path(folder).iterdir()})
+    def kernels_status(self, k):
+        return type("S", (), {"status": f"KernelWorkerStatus.{self.status}", "failure_message": None})()
+    def kernels_logs(self, k):
+        return self.log
+    def kernels_output(self, k, path):
+        import shutil
+        shutil.copytree(self.out, path, dirs_exist_ok=True)
+
+
+def _train_tmp(monkeypatch, tmp_path):
+    import train
+    monkeypatch.setattr(train, "VOLUME", tmp_path)
+    monkeypatch.setattr(train, "JOBS", tmp_path / "train_jobs")
+    return train
+
+
+def test_train_start_pushes_one_topic_and_blocks_a_second(tmp_path, monkeypatch):
+    train = _train_tmp(monkeypatch, tmp_path)
+    api = FakeKaggle()
+    train.start("asthma", api)
+    code = api.pushed[0]["run.py"]
+    assert "TOPICS = [('asthma', 'asthma', 'asthma')]" in code and "lora-asthma" in api.pushed[0]["kernel-metadata.json"]
+    assert train.busy() == "asthma"
+    with pytest.raises(RuntimeError):
+        train.start("stroke", api)
+    with pytest.raises(ValueError):
+        train.start("../etc", api)
+
+
+def test_train_progress_from_log():
+    import train
+    assert train.progress("", "KernelWorkerStatus.QUEUED")[0] == 0
+    assert train.progress("fetched 200 abstracts\nfetched 400 abstracts", "RUNNING") == (1, "400 of 20000")
+    assert train.progress("train docs: 5 test questions: 3", "RUNNING")[0] == 2
+    assert train.progress("BASE {}\ntrainable params: 1\n 12/860 [00:10]\n 40/860 [00:30]", "RUNNING") == (3, "step 40 of 860")
+    assert train.progress("trainable params: 1\nADAPTED {}", "RUNNING")[0] == 5
+
+
+def test_train_finish_installs_kept_adapter(tmp_path, monkeypatch):
+    import json
+    train = _train_tmp(monkeypatch, tmp_path)
+    out = tmp_path / "kaggle_out" / "llm_adapters" / "asthma"
+    (out / "adapter").mkdir(parents=True)
+    for f in ("adapter_config.json", "adapter_model.safetensors", "topic.json"):
+        (out / "adapter" / f).write_text("x")
+    (out / "metrics.json").write_text(json.dumps({"test_questions": 16, "keep": True,
+        "base": {"answer_ppl": 10.0, "general_ppl": 44.0}, "adapted": {"answer_ppl": 8.0, "general_ppl": 40.0}}))
+    train.start("asthma", FakeKaggle())
+    job = train.refresh("asthma", FakeKaggle("COMPLETE", out=tmp_path / "kaggle_out"))
+    assert job["state"] == "kept" and (tmp_path / "adapters" / "asthma" / "topic.json").exists()
+    assert train.busy() is None
+    assert train.refresh("stroke", FakeKaggle()) is None
+
+
+def test_train_pages(tmp_path, monkeypatch):
+    train = _train_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(train, "_api", lambda: FakeKaggle(log="fetched 800 abstracts"))
+    assert "Plan and start training" in client.get("/train").get_data(as_text=True)
+    r = client.post("/train", data={"topic": "stroke"})
+    assert r.status_code == 303 and r.headers["Location"].endswith("/train/stroke")
+    html = client.get("/train/stroke").get_data(as_text=True)
+    assert "800 of 20000" in html and 'http-equiv="refresh"' in html
+    assert client.post("/train", data={"topic": "nope"}).status_code == 400
+    assert client.get("/train/nope").status_code == 404

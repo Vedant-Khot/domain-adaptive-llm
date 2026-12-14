@@ -65,12 +65,17 @@ python web/app.py   →  http://127.0.0.1:5000
 ```
 | Page | Status | How it works |
 |---|---|---|
-| Results (`/`) | ✅ | Reads `results.json`; green/red against the targets; links to `docs/experiments/vN.md` |
-| Ask (`/ask`) | ✅ first version | BM25 search (`web/ask.py`, stdlib) over the 19,876 v5 abstracts, top 3 as sources; the v5 GPT-2 answers from the top source. GPT-2 can't follow context well, so **answers are weak; the sources are the useful part**. Swap in Qwen3 + LoRA later |
+| Results (`/`) | ✅ | Reads `results.json`; green/red against the targets; GPT-2 runs plus the topic-adapter table |
+| Ask (`/ask`) | ✅ | BM25 search (`web/ask.py`) over the v5 abstracts, top 3 as sources; Qwen3-0.6B answers. A topic adapter is used when the question names its topic (D20), or pick one / none in the Adapter menu |
+| Train (`/train`) | ✅ | Pick a topic from the catalog (`web/train.py` `CATALOG`) → a Kaggle notebook `<user>/lora-<topic>` is pushed with that topic → a step loader reads Kaggle's live log every 20 s (queue, download, base score, training step X of Y, adapter score, keep) → a kept adapter is copied to the volume and goes live on Ask. One run at a time |
+| New domain (`/new`) | ✅ | Scope check for a topic outside the catalog: reviewer + data sources + recipe (linked from Train) |
 | Docs (`/docs/...`) | ✅ | Renders `docs/*.md`; paths outside `docs/` are refused |
-| New domain, Runs | planned | See [brainstorming §8](brainstorming.md#8-web-interface) |
 
-The Ask page needs `kaggle_out_v5/data/medical/*.txt` and `kaggle_out_v5/checkpoints/medical-gpt2.pt`. Both are gitignored, so download them from the Kaggle kernel output (`kaggle kernels output`). The first question takes about 10 s while the index and model load.
+Train page details:
+- **Catalog:** only topics with at least 16 MedQuAD test questions (counted 2026-12-14), so every adapter gets a real test.
+- **Runner:** `kaggle_adapters/run.py`; `train.start` rewrites its `TOPICS = [...]` line for the chosen topic.
+- **State:** `kaggle_out_v5/train_jobs/<topic>.json` and `kaggle_out_v5/adapters/<topic>/`, both on the Modal volume, so they survive restarts.
+- **Needs:** Modal Secret `kaggle` with `KAGGLE_API_TOKEN` and `KAGGLE_USERNAME`. The Kaggle account must be phone-verified (GPU + internet).
 
 ## Deployment (Modal)
 
@@ -79,7 +84,8 @@ Live (password-protected): https://vedantkhot112--domain-adaptive-llm-web.us-eas
 | Piece | Where |
 |---|---|
 | App | `modal_app.py`: CPU, 4 GB RAM, sleeps after 5 idle minutes (cold start about 20–40 s) |
-| Model + abstracts | Modal Volume `medical-v5-assets` (`/checkpoints`, `/data`) |
+| Abstracts, adapters, Train jobs | Modal Volume `medical-v5-assets` (`/data`, `/adapters`, `/train_jobs`) |
+| Kaggle access (Train page) | Modal Secret `kaggle` → `KAGGLE_API_TOKEN`, `KAGGLE_USERNAME` |
 | Password | Modal Secret `app-password` → `APP_PASSWORD` (HTTP Basic auth; any username) |
 
 ```bash

@@ -1,12 +1,13 @@
-"""Web interface. Pages: Results (more to come: Ask, New domain, Runs).
+"""Web interface. Pages: Results, Ask, Train (+ New domain scope check), Docs.
 
 Run:  python web/app.py   then open http://127.0.0.1:5000
 """
 import hmac, json, os, re
 from pathlib import Path
 import markdown
-from flask import Flask, Response, abort, render_template_string, request
+from flask import Flask, Response, abort, redirect, render_template_string, request
 import ask
+import train as train_mod
 import scope as scope_mod
 import llm
 
@@ -24,8 +25,11 @@ LAYOUT = """<!doctype html>
  td.num{text-align:right;font-variant-numeric:tabular-nums}
  .pass{color:#0a6b2e;font-weight:600} .fail{color:#a4161a;font-weight:600} .muted{color:#666}
  pre,code{background:#f6f6f6} pre{padding:.6rem;overflow-x:auto}
+ ol.steps{list-style:none;padding:0} ol.steps li{padding:.35rem 0} .spin{display:inline-block;width:.9em;height:.9em;border:2px solid #999;
+  border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite;vertical-align:-.1em}
+ @keyframes spin{to{transform:rotate(360deg)}} @media (prefers-reduced-motion:reduce){.spin{animation:none}}
 </style></head><body>
-<nav aria-label="Main"><a href="/">Results</a><a href="/ask">Ask</a><a href="/new">New domain</a><a href="/docs/README.md">Docs</a></nav>
+<nav aria-label="Main"><a href="/">Results</a><a href="/ask">Ask</a><a href="/train">Train</a><a href="/docs/README.md">Docs</a></nav>
 <main>{{ body|safe }}</main></body></html>"""
 
 RESULTS = """
@@ -73,6 +77,10 @@ ASK = """
 <form method="post">
  <label for="q">Medical question</label><br>
  <input id="q" name="q" value="{{ q }}" maxlength="300" required style="width:70%;padding:.4rem">
+ <label for="topic">Adapter</label>
+ <select id="topic" name="topic"><option value="">Auto (by topic in question)</option>
+ {% for t in topics %}<option value="{{ t }}" {{ 'selected' if t == pick }}>{{ t.replace('_', ' ') }}</option>{% endfor %}
+ <option value="none" {{ 'selected' if pick == 'none' }}>None (base model)</option></select>
  <button type="submit" style="padding:.4rem .8rem">Ask</button>
 </form>
 <p class="muted">Model: Qwen3-0.6B{% if q %} + {{ topic + ' adapter' if topic else 'no adapter (no trained topic in the question)' }}{% else %}, plus a topic adapter when the question names a trained topic{% endif %}. Search: BM25 over 19,876 PubMed abstracts.
@@ -89,9 +97,10 @@ Small model: check the sources. Not medical advice.</p>
 def ask_page():
     q = request.form.get("q", "").strip()[:300]
     sources = ask.index().search(q) if q else []
-    topic = ask.route(q) if q else None
+    topics, pick = list(ask.topics()), request.form.get("topic", "")
+    topic = pick if pick in topics else None if pick == "none" else (ask.route(q) if q else None)
     a = ask.answer(q, sources, topic) if q else ""
-    body = render_template_string(ASK, q=q, a=a, sources=sources, topic=topic)
+    body = render_template_string(ASK, q=q, a=a, sources=sources, topic=topic, topics=topics, pick=pick)
     return render_template_string(LAYOUT, title="Ask", body=body)
 
 NEW_FORM = """
@@ -167,6 +176,77 @@ def new_domain():
                 job_id = path.stem
     body = render_template_string(NEW_FORM, disease=disease, audience=audience, job=job, job_id=job_id, error=error)
     return render_template_string(LAYOUT, title="New domain", body=body)
+
+
+TRAIN = """
+<h1>Train a topic adapter</h1>
+<p>Pick a topic. Training runs on Kaggle's free GPU (about an hour, plus any queue): PubMed abstracts for the topic,
+LoRA on Qwen3-0.6B, then a test on MedQuAD answers. A kept adapter goes live on Ask automatically.</p>
+{% if error %}<p class="fail" role="alert">{{ error }}</p>{% endif %}
+<form method="post">
+<table><caption class="muted">One run at a time. Test questions: MedQuAD questions about the topic.</caption>
+<thead><tr><th scope="col">Choose</th><th scope="col">Topic</th><th scope="col">PubMed search</th><th scope="col">Test questions</th><th scope="col">Status</th></tr></thead>
+<tbody>{% for slug, term, test, n in catalog %}{% set j = jobs[slug] %}<tr>
+ <td><input type="radio" name="topic" id="t-{{ slug }}" value="{{ slug }}" {{ 'disabled' if busy }} required></td>
+ <th scope="row"><label for="t-{{ slug }}">{{ slug.replace('_', ' ') }}</label></th><td>"{{ term }}"</td><td class="num">{{ n }}</td>
+ <td>{% if j %}<a href="/train/{{ slug }}">{{ j.state }}</a>{% elif slug in live %}<span class="pass">live</span>{% else %}<span class="muted">not trained</span>{% endif %}</td>
+</tr>{% endfor %}</tbody></table>
+<button type="submit" style="padding:.4rem .8rem" {{ 'disabled' if busy }}>Plan and start training</button>
+{% if busy %}<span class="muted"> <a href="/train/{{ busy }}">{{ busy.replace('_', ' ') }}</a> is training.</span>{% endif %}
+</form>
+<p class="muted">Other topic? <a href="/new">Check its scope and data first</a> (reviewer + data sources).</p>"""
+
+TRAIN_JOB = """
+<h1>Training: {{ name }}</h1>
+<p class="muted">Kaggle notebook <code>{{ job.kernel }}</code>, started {{ job.started }}.
+{% if job.state == 'running' %}This page refreshes every 20 seconds; you can close it, training keeps going.{% endif %}</p>
+<ol class="steps" aria-live="polite">{% for s in steps %}<li>
+ {% if loop.index0 < cur %}✓ {{ s }}
+ {% elif loop.index0 == cur and job.state == 'running' %}<span class="spin" aria-hidden="true"></span> <b>{{ s }}</b> <span class="muted">({{ job.detail }})</span>
+ {% elif loop.index0 == cur %}<span class="fail">✗ {{ s }}</span>
+ {% else %}<span class="muted">○ {{ s }}</span>{% endif %}</li>{% endfor %}</ol>
+{% if job.error %}<p class="fail" role="alert">{{ job.error }}</p>{% endif %}
+{% if job.metrics %}<table><thead><tr><th scope="col"></th><th scope="col">Topic answer ppl</th><th scope="col">General ppl</th></tr></thead><tbody>
+ <tr><th scope="row">Base Qwen3-0.6B</th><td class="num">{{ '%.2f' % job.metrics.base.answer_ppl }}</td><td class="num">{{ '%.2f' % job.metrics.base.general_ppl }}</td></tr>
+ <tr><th scope="row">With adapter</th><td class="num">{{ '%.2f' % job.metrics.adapted.answer_ppl }}</td><td class="num">{{ '%.2f' % job.metrics.adapted.general_ppl }}</td></tr>
+</tbody></table><p>{{ job.test_questions }} test questions. {% if job.keep %}<span class="pass">Kept: live on <a href="/ask">Ask</a>.</span>
+{% else %}<span class="fail">Discarded</span>: it didn't beat the base model, or general English got more than 10% worse.{% endif %}</p>{% endif %}
+<p><a href="/train">Back to topics</a>{% if job.state in ('failed', 'discarded') %} (you can start it again there){% endif %}</p>"""
+
+
+@app.route("/train", methods=["GET", "POST"])
+def train_page():
+    error = None
+    if request.method == "POST":
+        slug = request.form.get("topic", "")
+        if slug not in train_mod.TOPICS:
+            abort(400)
+        try:
+            train_mod.start(slug)
+            return redirect(f"/train/{slug}", 303)
+        except Exception as e:  # busy, or Kaggle refused (token, quota): show it
+            error = f"Could not start: {e}"[:300]
+    body = render_template_string(TRAIN, catalog=train_mod.CATALOG, jobs=train_mod.all_jobs(), busy=train_mod.busy(),
+                                  live=set(ask.topics()), error=error)
+    return render_template_string(LAYOUT, title="Train", body=body)
+
+
+@app.route("/train/<slug>")
+def train_job(slug):
+    if slug not in train_mod.TOPICS:
+        abort(404)
+    try:
+        job = train_mod.refresh(slug)
+    except Exception as e:  # Kaggle unreachable: show the saved state, try again on the next refresh
+        job = train_mod.load(slug)
+        if job:
+            job["detail"] = f"can't reach Kaggle ({type(e).__name__}), retrying"
+    if not job:
+        abort(404)
+    cur = {"kept": 7, "discarded": 5}.get(job["state"], job.get("step", 0))
+    body = render_template_string(TRAIN_JOB, job=job, name=slug.replace("_", " "), steps=train_mod.STEPS, cur=cur)
+    page = render_template_string(LAYOUT, title="Training", body=body)
+    return page.replace("<head>", '<head><meta http-equiv="refresh" content="20">', 1) if job["state"] == "running" else page
 
 
 @app.route("/new/approve", methods=["POST"])
