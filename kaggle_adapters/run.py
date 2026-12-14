@@ -10,9 +10,14 @@ subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"]
 OUT = "/kaggle/working/llm_adapters"
 TOPICS = [("diabetes", "type 2 diabetes", "diabetes", "patients"), ("asthma", "asthma", "asthma", "patients"),
           ("depression", "depression", "depression", "patients")]
-for name, disease, term, audience in TOPICS:
+for name, disease, term, audience, *upload in TOPICS:  # optional 5th field: upload mode ("add" | "only")
     print("=== training", name, flush=True)
-    r = subprocess.run([sys.executable, "train_lora.py", "--disease", disease, "--test_term", term, "--audience", audience, "--out", f"{OUT}/{name}"])
+    extra = []
+    if upload:  # attached by web/train.py as a private Kaggle dataset
+        import glob
+        extra = ["--extra_data", glob.glob("/kaggle/input/**/upload.txt", recursive=True)[0], "--extra_mode", upload[0]]
+    r = subprocess.run([sys.executable, "train_lora.py", "--disease", disease, "--test_term", term, "--audience", audience,
+                        *extra, "--out", f"{OUT}/{name}"])
     print("FAILED" if r.returncode else "done", name, flush=True)
 subprocess.run(["rm", "-rf", "/kaggle/working/repo"])  # keep only the adapters in the output
 for name, *_ in TOPICS:

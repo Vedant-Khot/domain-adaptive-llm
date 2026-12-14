@@ -157,6 +157,11 @@ def test_results_page_shows_adapters():
 class FakeKaggle:
     def __init__(self, status="RUNNING", log="", out=None):
         self.status, self.log, self.out, self.pushed = status, log, out, []
+    def dataset_create_new(self, folder, **k):
+        from pathlib import Path
+        self.datasets = getattr(self, "datasets", []) + [Path(folder, "upload.txt").read_text()]
+    def dataset_status(self, ref):
+        return "ready"
     def kernels_push(self, folder):
         from pathlib import Path
         self.pushed.append({f.name: f.read_text() for f in Path(folder).iterdir()})
@@ -236,3 +241,45 @@ def test_search_datasets_filters_off_topic_and_survives_failures(monkeypatch):
     monkeypatch.setattr(train, "_api", no_kaggle)
     got = scope.search_datasets("type 2 diabetes", "diabetes")
     assert [g["name"] for g in got] == ["a/pima-diabetes"] and got[0]["license"] == "mit"
+
+
+def test_upload_parse_and_checks():
+    import uploads, pytest
+    words = " ".join(["glucose"] * 2100)
+    assert len(uploads.parse("a.txt", f"Doc one {words}\n\nDoc two is long enough to keep".encode())) == 2
+    csv_qa = "question,answer\nWhat is it?," + words + "\n"
+    assert uploads.parse("a.csv", csv_qa.encode())[0].startswith("What is it?\n")
+    assert len(uploads.parse("a.jsonl", ('{"text": "' + words + '"}\n').encode())) == 1
+    for name, data, msg in [("a.pdf", b"x", ".txt, .csv"), ("a.txt", b"short text here ok", "words"),
+                            ("a.csv", b"title\nx\n", "need a column"), ("a.txt", b"\xff\xfe", "UTF-8")]:
+        with pytest.raises(ValueError, match=msg):
+            uploads.parse(name, data)
+    assert uploads.pii_found(["Call 555-123-4567, DOB 1/2/1950"]) == ["phone number", "date of birth"]
+    assert uploads.pii_found(["HbA1c fell 1.2% in 2019 (n=340)"]) == []
+
+
+def test_new_domain_upload_flow(monkeypatch, tmp_path):
+    import scope, llm, json
+    train = _train_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(scope, "JOBS", tmp_path / "jobs")
+    monkeypatch.setattr(scope, "find_data", lambda d, a, syn=(): _src(500, lic="mit"))  # too little PubMed data
+    monkeypatch.setattr(scope, "search_datasets", lambda d, w: [])
+    monkeypatch.setattr(llm, "review_scope", lambda d, a: ({"verdict": "ok", "reason": "ok", "test_word": "gout"}, "groq"))
+    monkeypatch.setattr(llm, "review_recipe", lambda *x: ({"verdict": "approve"}, "groq"))
+    import io
+    body = ("Gout leaflet " + " ".join(["uric"] * 2100)).encode()
+    form = lambda **k: {"disease": "gout", "audience": "patients", "upload_mode": "only",
+                        "upload": (io.BytesIO(body), "notes.txt"), **k}
+    html = client.post("/new", data=form(), content_type="multipart/form-data").get_data(as_text=True)
+    assert "tick the box" in html and "Start training" not in html
+    pii = form(upload=(io.BytesIO(body + b" mail me a@b.com"), "n.txt"), upload_ok="1")
+    assert "personal data (email address)" in client.post("/new", data=pii, content_type="multipart/form-data").get_data(as_text=True)
+    html = client.post("/new", data=form(upload_ok="1"), content_type="multipart/form-data").get_data(as_text=True)
+    assert "used on its own" in html and "Start training" in html  # only-file mode ignores the small PubMed count
+    assert (tmp_path / "uploads" / "gout-patients.txt").exists()
+    api = FakeKaggle()
+    monkeypatch.setattr(train, "_api", lambda: api)
+    monkeypatch.setattr(train.time, "sleep", lambda s: None)
+    assert client.post("/new/start", data={"job": "gout-patients"}).status_code == 303
+    assert "('gout_patients', 'gout', 'gout', 'patients', 'only')" in api.pushed[-1]["run.py"]
+    assert "upload-gout-patients" in api.pushed[-1]["kernel-metadata.json"] and api.datasets

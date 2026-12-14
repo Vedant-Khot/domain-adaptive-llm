@@ -78,17 +78,43 @@ def busy():
     return next((s for s, j in all_jobs().items() if j and j["state"] == "running"), None)
 
 
-def start(slug, api=None, term=None, test=None, audience="patients"):
-    """Catalog topic by slug, or a custom topic with its PubMed term and MedQuAD test word (checked by the caller)."""
+def _push_upload(api, slug, upload):
+    """Send the uploaded text to Kaggle as a private dataset the run can read; wait until Kaggle has processed it."""
+    ref = f"{os.environ.get('KAGGLE_USERNAME', 'vedantkhot')}/upload-{slug.replace('_', '-')}"
+    with tempfile.TemporaryDirectory() as d:
+        shutil.copy(upload, Path(d, "upload.txt"))
+        Path(d, "dataset-metadata.json").write_text(json.dumps({"title": f"upload-{slug.replace('_', '-')}"[:50], "id": ref,
+                                                               "licenses": [{"name": "other"}]}), encoding="utf-8")
+        try:
+            res = api.dataset_create_new(d, public=False, quiet=True)
+            failed = getattr(res, "error", None)  # kaggle reports some failures in the response, not as exceptions
+        except Exception as e:
+            failed = str(e)
+        if failed:  # usually: exists from an earlier run of this topic, so add a version
+            res = api.dataset_create_version(d, "new upload", quiet=True, delete_old_versions=True)
+            if getattr(res, "error", None):
+                raise RuntimeError(f"Kaggle refused the upload: {res.error}")
+    for _ in range(30):  # a run started before the dataset is ready would not see the file
+        if "ready" in str(api.dataset_status(ref)).lower():
+            return ref
+        time.sleep(4)
+    raise RuntimeError("Kaggle is still processing the uploaded file; try Start training again in a minute")
+
+
+def start(slug, api=None, term=None, test=None, audience="patients", upload=None, upload_mode="add"):
+    """Catalog topic by slug, or a custom topic with its PubMed term and MedQuAD test word (checked by the caller).
+    upload: path of a checked upload (web/uploads.py), sent to Kaggle with the run."""
     if slug in TOPICS:
         term, test, _ = TOPICS[slug]
     elif not (SLUG_RE.fullmatch(slug) and term and test):
         raise ValueError("unknown topic")
     if audience not in ("patients", "clinicians"):
         raise ValueError("bad audience")
+    if upload_mode not in ("add", "only"):
+        raise ValueError("bad upload mode")
     if busy():
         raise RuntimeError(f"{busy()} is still training; one run at a time")
-    entry = (slug, term, test, audience)
+    entry = (slug, term, test, audience, upload_mode) if upload else (slug, term, test, audience)
     # the runner's TOPICS literal may span lines: replace through the closing bracket
     code = re.sub(r"^TOPICS = \[.*?\]$", f"TOPICS = [{entry!r}]", RUNNER.read_text(encoding="utf-8"),
                   count=1, flags=re.M | re.S)
@@ -96,12 +122,15 @@ def start(slug, api=None, term=None, test=None, audience="patients"):
     meta = {"id": kernel_id(slug), "title": f"lora-{slug.replace('_', '-')}", "code_file": "run.py", "language": "python",
             "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
             "dataset_sources": [], "competition_sources": [], "kernel_sources": []}
+    api = api or _api()
+    if upload:
+        meta["dataset_sources"] = [_push_upload(api, slug, upload)]
     with tempfile.TemporaryDirectory() as d:
         Path(d, "run.py").write_text(code, encoding="utf-8")
         Path(d, "kernel-metadata.json").write_text(json.dumps(meta), encoding="utf-8")
-        (api or _api()).kernels_push(d)
+        api.kernels_push(d)
     job = {"topic": slug, "kernel": meta["id"], "state": "running", "started": time.strftime("%Y-%m-%d %H:%M"),
-           "term": term, "test_word": test, "audience": audience}
+           "term": term, "test_word": test, "audience": audience, "upload_mode": upload_mode if upload else None}
     save(job)
     return job
 

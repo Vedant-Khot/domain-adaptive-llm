@@ -19,6 +19,9 @@ p.add_argument("--disease", default="type 2 diabetes")
 p.add_argument("--test_term", default="diabetes", help="MedQuAD questions containing this word form the test set")
 p.add_argument("--audience", default="patients", choices=["patients", "clinicians"],
                help="patients: also train on plain-English MedlinePlus pages, not only abstracts")
+p.add_argument("--extra_data", help="uploaded documents, <|endoftext|>-separated (from web/uploads.py)")
+p.add_argument("--extra_mode", default="add", choices=["add", "only"],
+               help="add: uploaded text joins PubMed (+ MedlinePlus); only: train on the uploaded text alone")
 p.add_argument("--n", type=int, default=20000)
 p.add_argument("--lr", type=float, default=2e-4)
 p.add_argument("--epochs", type=float, default=1)
@@ -31,9 +34,13 @@ out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
 
 # 1. Training text: PubMed abstracts for the disease, spread across years
 query = f'"{a.disease}"[tiab] AND hasabstract[text] AND english[lang] AND medline[sb]'
-subprocess.run([sys.executable, "prepare_pubmed.py", "--query", query, "--years", "2000-2024", "--exclude_year", "0",
-                "--n", str(a.n), "--out", "data/domain"], check=True)
-docs = Path("data/domain/train.txt").read_text(encoding="utf-8").split("<|endoftext|>")
+only_upload = bool(a.extra_data) and a.extra_mode == "only"
+if only_upload:
+    docs = []
+else:
+    subprocess.run([sys.executable, "prepare_pubmed.py", "--query", query, "--years", "2000-2024", "--exclude_year", "0",
+                    "--n", str(a.n), "--out", "data/domain"], check=True)
+    docs = Path("data/domain/train.txt").read_text(encoding="utf-8").split("<|endoftext|>")
 
 # 2. Test set (fixed seed, built before training)
 qa = load_dataset("keivalya/MedQuad-MedicalQnADataset", split="train")
@@ -62,10 +69,19 @@ def ngrams(text, n=12):
     return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
 
 
+test_grams = set().union(*(ngrams(r["Answer"]) for r in qa))  # all MedQuAD answers on the topic, not only the 150
+upload_used = 0
+if a.extra_data:
+    up = [d for d in Path(a.extra_data).read_text(encoding="utf-8").split("<|endoftext|>") if d.strip()]
+    clean_up = [d for d in up if not ngrams(d) & test_grams]  # an upload must not contain the test answers
+    print(f"uploaded docs: {len(up)}, {len(clean_up)} after removing test overlap ({a.extra_mode})")
+    assert clean_up, "no uploaded documents left after removing test overlap"
+    docs += clean_up
+    upload_used = len(clean_up)
+
 mlp_used = 0
-if a.audience == "patients":
+if a.audience == "patients" and not only_upload:
     pages = medlineplus(a.disease)
-    test_grams = set().union(*(ngrams(r["Answer"]) for r in qa))  # all MedQuAD answers on the topic, not only the 150
     clean = [pg for pg in pages if not ngrams(pg) & test_grams]  # a shared 12-word run = possible test leak
     if clean:
         # shortcut: repeat the few pages so they are ~10% of training words (else 18k abstracts drown them); swap for
@@ -150,6 +166,6 @@ model.save_pretrained(out / "adapter")
 # 4. Keep only if better: answers improve and general English rises < 10%
 keep = adapted["answer_ppl"] < base["answer_ppl"] and adapted["general_ppl"] < base["general_ppl"] * 1.10
 metrics = {"disease": a.disease, "model": MODEL, "train_docs": len(docs), "train_tokens": len(ids),
-           "test_questions": len(test), "audience": a.audience, "medlineplus_pages": mlp_used, "lr": a.lr, "epochs": a.epochs, "base": base, "adapted": adapted, "keep": keep}
+           "test_questions": len(test), "audience": a.audience, "medlineplus_pages": mlp_used, "uploaded_docs": upload_used, "upload_mode": a.extra_mode if a.extra_data else None, "lr": a.lr, "epochs": a.epochs, "base": base, "adapted": adapted, "keep": keep}
 (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
 print("KEEP" if keep else "DISCARD", json.dumps({k: v for k, v in metrics.items() if k not in ("base", "adapted")}))

@@ -10,10 +10,12 @@ import ask
 import train as train_mod
 import scope as scope_mod
 import llm
+import uploads
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = uploads.MAX_BYTES + 1024 * 1024  # Flask refuses bigger requests with 413
 
 LAYOUT = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -105,7 +107,7 @@ def ask_page():
 
 NEW_FORM = """
 <h1>New domain</h1>
-<form method="post">
+<form method="post" enctype="multipart/form-data">
  <p><label for="disease">Disease or topic</label><br>
  <input id="disease" name="disease" value="{{ disease }}" maxlength="80" required placeholder="e.g. type 2 diabetes" style="width:50%;padding:.4rem"></p>
  <fieldset><legend>Audience</legend>
@@ -113,10 +115,22 @@ NEW_FORM = """
   <label><input type="radio" name="audience" value="clinicians" {{ 'checked' if audience == 'clinicians' }}> Clinicians</label>
  </fieldset>
  <p>Task: question answering</p>
+ <fieldset><legend>Your own training text (optional)</legend>
+  <p><label for="upload">File: .txt (blank line between documents), .csv or .jsonl (a "text" column, or "question" + "answer"), up to 50 MB</label><br>
+  <input type="file" id="upload" name="upload" accept=".txt,.csv,.jsonl"></p>
+  <label><input type="radio" name="upload_mode" value="add" checked> Add to PubMed and MedlinePlus</label>
+  <label><input type="radio" name="upload_mode" value="only"> Train on my file only</label>
+  <p><label><input type="checkbox" name="upload_ok" value="1"> The file has <b>no personal or patient data</b>, and I'm allowed to use this text.</label></p>
+ </fieldset>
  <button type="submit" style="padding:.4rem .8rem">Find data and recipe</button>
 </form>
 {% if error %}<p class="fail" role="alert">{{ error }}</p>{% endif %}
 {% if job %}
+ {% if job.upload %}<h2>Your file</h2>
+  <p>{{ '{:,}'.format(job.upload.docs) }} documents, {{ '{:,}'.format(job.upload.words) }} words,
+  {{ 'added to PubMed and MedlinePlus' if job.upload.mode == 'add' else 'used on its own' }}.
+  Documents that share a 12-word run with a test answer are removed before training.</p>
+  {% for d in job.upload.samples %}<blockquote class="muted">{{ d }}…</blockquote>{% endfor %}{% endif %}
  {% if job.corrected_from %}<p>Searched as <b>{{ disease }}</b> (spelling corrected from "{{ job.corrected_from }}").</p>{% endif %}
  <h2>Reviewer: scope</h2>
  {% if job.scope_review %}<p><b class="{{ 'pass' if job.scope_review.verdict == 'ok' else 'fail' }}">{{ job.scope_review.verdict }}</b>: {{ job.scope_review.reason }}
@@ -159,7 +173,21 @@ def new_domain():
     disease = request.form.get("disease", "").strip()
     audience = request.form.get("audience", "patients")
     job = job_id = error = None
-    if request.method == "POST":
+    up_docs, up_mode = None, request.form.get("upload_mode", "add")
+    f = request.files.get("upload")
+    if request.method == "POST" and f and f.filename:  # check the file first: fail fast, before slow searches
+        try:
+            up_docs = uploads.parse(f.filename, f.read())
+            found = uploads.pii_found(up_docs)
+            if found:
+                raise ValueError("it looks like it contains personal data (" + ", ".join(found) + "). Remove it and upload again")
+            if request.form.get("upload_ok") != "1":
+                raise ValueError("tick the box to confirm it has no personal or patient data")
+            if up_mode not in ("add", "only"):
+                raise ValueError("choose how to use the file")
+        except ValueError as e:
+            error = f"File not used: {e}."
+    if request.method == "POST" and not error:
         if not DISEASE_RE.fullmatch(disease) or audience not in ("patients", "clinicians"):
             error = "Use 2-80 letters, numbers, spaces or - ' , ( ) for the topic."
         else:
@@ -187,9 +215,12 @@ def new_domain():
                 tw = (job["scope_review"] or {}).get("test_word")
                 job["test_word"] = tw.strip().lower() if isinstance(tw, str) and DISEASE_RE.fullmatch(tw.strip()) \
                     else re.sub(r"^type [12] ", "", disease.lower())
+                only_file = up_docs is not None and up_mode == "only"  # PubMed size doesn't matter then
                 job["why_not"] = ("the reviewer judged it " + verdict.replace("_", " ") if verdict in ("too_broad", "unsafe")
-                                  else "too little data for training" if recipe["skip_training"] else "")
+                                  else "too little data for training" if recipe["skip_training"] and not only_file else "")
                 job["can_train"] = not job["why_not"]
+                if up_docs is not None:
+                    job["upload"] = {**uploads.summary(up_docs), "mode": up_mode}
                 job["suggestions"] = scope_mod.search_datasets(disease, job["test_word"])
                 job["google_url"] = scope_mod.google_dataset_search_url(disease)
                 if job["scope_review"]:
@@ -199,9 +230,11 @@ def new_domain():
                         pass
                 path = scope_mod.save_job(sc, sources, recipe, warnings, reviews={k: job.get(k) for k in
                     ("scope_review", "scope_provider", "recipe_review", "recipe_provider", "review_error",
-                     "corrected_from", "test_word", "can_train", "why_not")})
+                     "corrected_from", "test_word", "can_train", "why_not", "upload")})
                 job.update(sources=sources, recipe=recipe, warnings=warnings)
                 job_id = path.stem
+                if up_docs is not None:  # on the volume: start_custom sends it to Kaggle with the run
+                    uploads.save(train_mod.VOLUME / "uploads" / f"{job_id}.txt", up_docs)
     body = render_template_string(NEW_FORM, disease=disease, audience=audience, job=job, job_id=job_id, error=error)
     return render_template_string(LAYOUT, title="New domain", body=body)
 
@@ -292,7 +325,12 @@ def start_custom():
         abort(400)
     slug = job_id.replace("-", "_")[:40]
     try:
-        train_mod.start(slug, term=data["scope"]["disease"], test=rv["test_word"], audience=data["scope"]["audience"])
+        up = rv.get("upload")
+        up_path = train_mod.VOLUME / "uploads" / f"{job_id}.txt"
+        if up and not up_path.is_file():
+            raise RuntimeError("the uploaded file is gone; check the topic again with the file")
+        train_mod.start(slug, term=data["scope"]["disease"], test=rv["test_word"], audience=data["scope"]["audience"],
+                        upload=up_path if up else None, upload_mode=(up or {}).get("mode", "add"))
     except Exception as e:  # busy, or Kaggle refused
         body = render_template_string("<h1>Could not start</h1><p class=\"fail\">{{ e }}</p><p><a href=\"/train\">Train page</a></p>", e=str(e)[:300])
         return render_template_string(LAYOUT, title="Train", body=body)
