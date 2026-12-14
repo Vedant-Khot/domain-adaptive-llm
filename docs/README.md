@@ -1,5 +1,7 @@
 # Domain-Adaptive LLM: Project Docs
 
+**New machine or new session? Start with [HANDOFF.md](HANDOFF.md).**
+
 Goal: take a GPT-2 model, implemented from scratch in `llm_core/`, and adapt it to new domains by continued pretraining. Medical (PubMed) is the first domain.
 
 | Doc | What's in it |
