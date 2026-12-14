@@ -50,7 +50,22 @@ grammar ≥ {{ t.grammar_min }}/8.</p>
  {% else %}<td colspan="5" class="muted">{{ r.note }}</td>{% endif %}
 </tr>{% endfor %}
 </tbody></table>
-<p class="muted">Green = meets target, red = misses it. Source: <code>results.json</code>.</p>"""
+<p class="muted">Green = meets target, red = misses it. Source: <code>results.json</code>.</p>
+{% if ad %}
+<h2>Topic adapters (Ask page)</h2>
+<p>{{ ad.model }}. Keep rule: {{ ad.keep_rule }}. Test: MedQuAD answers for the topic (<a href="/docs/experiments/adapters.md">details</a>).</p>
+<table>
+<caption class="muted">Perplexity: lower is better. Change is relative to base Qwen3-0.6B.</caption>
+<thead><tr><th scope="col">Topic</th><th scope="col">Date</th><th scope="col">Status</th><th scope="col">Test questions</th>
+<th scope="col">Topic answer ppl</th><th scope="col">General ppl</th></tr></thead>
+<tbody>
+{% for r in ad.runs %}<tr><th scope="row">{{ r.name }}</th><td>{{ r.date }}</td><td>{{ r.status }}</td>
+ {% if r.answer_ppl %}<td class="num">{{ r.test_questions }}</td>
+ <td class="num">{{ r.base_answer_ppl }} → {{ r.answer_ppl }} <span class="{{ 'pass' if r.answer_ppl < r.base_answer_ppl else 'fail' }}">({{ '%+.0f%%' % ((r.answer_ppl / r.base_answer_ppl - 1) * 100) }})</span></td>
+ <td class="num">{{ r.base_general_ppl }} → {{ r.general_ppl }} <span class="{{ 'pass' if r.general_ppl <= r.base_general_ppl * 1.10 else 'fail' }}">({{ '%+.0f%%' % ((r.general_ppl / r.base_general_ppl - 1) * 100) }})</span></td>
+ {% else %}<td colspan="3" class="muted">{{ r.note }}</td>{% endif %}</tr>{% endfor %}
+</tbody></table>
+{% endif %}"""
 
 
 ASK = """
@@ -60,7 +75,7 @@ ASK = """
  <input id="q" name="q" value="{{ q }}" maxlength="300" required style="width:70%;padding:.4rem">
  <button type="submit" style="padding:.4rem .8rem">Ask</button>
 </form>
-<p class="muted">Model: Qwen3-0.6B{% if q %} + {{ topic + ' adapter' if topic else 'no adapter (no topic matched)' }}{% endif %}. Search: BM25 over 19,876 PubMed abstracts.
+<p class="muted">Model: Qwen3-0.6B{% if q %} + {{ topic + ' adapter' if topic else 'no adapter (no trained topic in the question)' }}{% else %}, plus a topic adapter when the question names a trained topic{% endif %}. Search: BM25 over 19,876 PubMed abstracts.
 Small model: check the sources. Not medical advice.</p>
 {% if q %}
  <h2>Answer</h2><p>{{ a or '(no answer)' }}</p>
@@ -191,7 +206,7 @@ def load_results():
 @app.route("/")
 def results():
     d = load_results()
-    body = render_template_string(RESULTS, base=d["base"], t=d["targets"], runs=d["runs"])
+    body = render_template_string(RESULTS, base=d["base"], t=d["targets"], runs=d["runs"], ad=d.get("adapters"))
     return render_template_string(LAYOUT, title="Results", body=body)
 
 

@@ -12,6 +12,7 @@ Evaluation set: 265 PubMed abstracts from **2015** (never in training) plus `the
 | v3 | 2026-12-11 | First run with internet | ❌ PubMed 10k results-per-search limit | [v3](experiments/v3.md) |
 | v4 | 2026-12-11 | First full training: 1 search, 2 epochs, lr 5e-5 | ✅ −12% medical, +44% general | [v4](experiments/v4.md) |
 | **v5** | 2026-12-11 | Diverse years + gentle training (1 epoch, lr 2e-5) | ✅ −19% medical, +23% general (**current model**) | [v5](experiments/v5.md) |
+| adapters | 2026-12-14 | Phase 3: Qwen3-0.6B + one LoRA adapter per topic | ✅ heart failure −17%, hypertension −18%; general −15% (no forgetting) | [adapters](experiments/adapters.md) |
 
 ## Results summary
 

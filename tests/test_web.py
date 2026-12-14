@@ -123,3 +123,8 @@ def test_route_picks_adapter_by_keyword(tmp_path, monkeypatch):
         assert ask.route("diabetic foot") is None  # whole words only
     finally:
         ask.topics.cache_clear()
+
+
+def test_results_page_shows_adapters():
+    html = client.get("/").get_data(as_text=True)
+    assert "Topic adapters" in html and "Heart failure" in html and "(-17%)" in html
