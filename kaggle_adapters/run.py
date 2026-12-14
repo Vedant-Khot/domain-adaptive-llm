@@ -8,10 +8,11 @@ os.chdir("/kaggle/working/repo")
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "peft", "transformers>=4.51", "datasets"], check=True)
 subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)  # breaks new peft
 OUT = "/kaggle/working/llm_adapters"
-TOPICS = [("diabetes", "type 2 diabetes", "diabetes"), ("asthma", "asthma", "asthma"), ("depression", "depression", "depression")]
-for name, disease, term in TOPICS:
+TOPICS = [("diabetes", "type 2 diabetes", "diabetes", "patients"), ("asthma", "asthma", "asthma", "patients"),
+          ("depression", "depression", "depression", "patients")]
+for name, disease, term, audience in TOPICS:
     print("=== training", name, flush=True)
-    r = subprocess.run([sys.executable, "train_lora.py", "--disease", disease, "--test_term", term, "--out", f"{OUT}/{name}"])
+    r = subprocess.run([sys.executable, "train_lora.py", "--disease", disease, "--test_term", term, "--audience", audience, "--out", f"{OUT}/{name}"])
     print("FAILED" if r.returncode else "done", name, flush=True)
 subprocess.run(["rm", "-rf", "/kaggle/working/repo"])  # keep only the adapters in the output
 for name, *_ in TOPICS:

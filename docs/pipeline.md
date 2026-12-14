@@ -100,3 +100,11 @@ Hugging Face Spaces was dropped: free CPU Docker/Gradio Spaces now need PRO ($9/
 
 **Groq** (`openai/gpt-oss-120b`) first, Mistral (`mistral-medium-latest`) as fallback. Both use the OpenAI chat format with JSON output. Keys: `MISTRAL_API_KEY` and `GROQ_API_KEY`, in `.env` locally (gitignored) and in the Modal secret `llm-keys`.
 On the New domain page it gives a scope verdict (`ok`, `too_broad` or `unsafe`, plus a narrower suggestion), PubMed synonyms (input-checked, then counted by code), and a recipe review (advice only). If both providers fail, the page continues with rules only.
+
+## New domain → training (D23)
+
+1. The user types a topic and audience. The reviewer returns a verdict, synonyms, a **spelling-fixed name** and a **test word**.
+2. The fixed name is used for all searches; the page shows "spelling corrected from …". A suggested narrower scope has a "Use this scope" button.
+3. **Start training** appears unless the reviewer says too broad or unsafe, or there is too little data (checked again on the server).
+4. Training runs on Kaggle (`web/train.py`). For patients, `train_lora.py --audience patients` adds MedlinePlus pages to the PubMed abstracts after removing any page that shares a 12-word run with a MedQuAD answer on the topic.
+5. The Train page lists catalog topics and your own topics; each run has a step-by-step progress page. A kept adapter goes live on Ask.

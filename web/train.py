@@ -60,8 +60,15 @@ def _commit():
         pass
 
 
+SLUG_RE = re.compile(r"[a-z0-9_]{1,40}")
+
+
 def all_jobs():
-    return {slug: load(slug) for slug in TOPICS}
+    """Catalog topics (None = never started), then custom topics started from the New domain page."""
+    jobs = {slug: load(slug) for slug in TOPICS}
+    for f in sorted(JOBS.glob("*.json")):
+        jobs.setdefault(f.stem, load(f.stem))
+    return jobs
 
 
 def busy():
@@ -69,15 +76,21 @@ def busy():
     return next((s for s, j in all_jobs().items() if j and j["state"] == "running"), None)
 
 
-def start(slug, api=None):
-    if slug not in TOPICS:
+def start(slug, api=None, term=None, test=None, audience="patients"):
+    """Catalog topic by slug, or a custom topic with its PubMed term and MedQuAD test word (checked by the caller)."""
+    if slug in TOPICS:
+        term, test, _ = TOPICS[slug]
+    elif not (SLUG_RE.fullmatch(slug) and term and test):
         raise ValueError("unknown topic")
+    if audience not in ("patients", "clinicians"):
+        raise ValueError("bad audience")
     if busy():
         raise RuntimeError(f"{busy()} is still training; one run at a time")
-    term, test, _ = TOPICS[slug]
-    code = re.sub(r"^TOPICS = \[.*\]$", f"TOPICS = [{(slug, term, test)!r}]", RUNNER.read_text(encoding="utf-8"),
-                  count=1, flags=re.M)
-    assert repr((slug, term, test)) in code, "runner TOPICS line not found"
+    entry = (slug, term, test, audience)
+    # the runner's TOPICS literal may span lines: replace through the closing bracket
+    code = re.sub(r"^TOPICS = \[.*?\]$", f"TOPICS = [{entry!r}]", RUNNER.read_text(encoding="utf-8"),
+                  count=1, flags=re.M | re.S)
+    assert repr(entry) in code and code.count("TOPICS = [") == 1, "runner TOPICS line not found"
     meta = {"id": kernel_id(slug), "title": f"lora-{slug.replace('_', '-')}", "code_file": "run.py", "language": "python",
             "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
             "dataset_sources": [], "competition_sources": [], "kernel_sources": []}
@@ -85,7 +98,8 @@ def start(slug, api=None):
         Path(d, "run.py").write_text(code, encoding="utf-8")
         Path(d, "kernel-metadata.json").write_text(json.dumps(meta), encoding="utf-8")
         (api or _api()).kernels_push(d)
-    job = {"topic": slug, "kernel": meta["id"], "state": "running", "started": time.strftime("%Y-%m-%d %H:%M")}
+    job = {"topic": slug, "kernel": meta["id"], "state": "running", "started": time.strftime("%Y-%m-%d %H:%M"),
+           "term": term, "test_word": test, "audience": audience}
     save(job)
     return job
 

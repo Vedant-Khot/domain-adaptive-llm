@@ -117,9 +117,12 @@ NEW_FORM = """
 </form>
 {% if error %}<p class="fail" role="alert">{{ error }}</p>{% endif %}
 {% if job %}
+ {% if job.corrected_from %}<p>Searched as <b>{{ disease }}</b> (spelling corrected from "{{ job.corrected_from }}").</p>{% endif %}
  <h2>Reviewer: scope</h2>
  {% if job.scope_review %}<p><b class="{{ 'pass' if job.scope_review.verdict == 'ok' else 'fail' }}">{{ job.scope_review.verdict }}</b>: {{ job.scope_review.reason }}
-  {% if job.scope_review.narrower %}<br>Suggested narrower scope: <i>{{ job.scope_review.narrower }}</i>{% endif %}
+  {% if job.scope_review.narrower %}<br>Suggested narrower scope: <i>{{ job.scope_review.narrower }}</i>
+   <form method="post" style="display:inline"><input type="hidden" name="disease" value="{{ job.scope_review.narrower }}">
+   <input type="hidden" name="audience" value="{{ audience }}"><button type="submit">Use this scope</button></form>{% endif %}
   <br><span class="muted">by {{ job.scope_provider }}; search terms used: {{ job.synonyms|join(', ') }}</span></p>
  {% else %}<p class="muted">Reviewer unavailable ({{ job.review_error }}). Rules only.</p>{% endif %}
  <h2>Data found (verified by code)</h2>
@@ -134,9 +137,12 @@ NEW_FORM = """
   <p><b class="{{ 'pass' if job.recipe_review.verdict == 'approve' else 'fail' }}">{{ job.recipe_review.verdict }}</b> <span class="muted">by {{ job.recipe_provider }} (advice only; rules decide)</span></p>
   <ul>{% for r in job.recipe_review.reasons or [] %}<li>{{ r }}</li>{% endfor %}{% for r in job.recipe_review.suggestions or [] %}<li>Suggestion: {{ r }}</li>{% endfor %}</ul>
  {% endif %}
- <form method="post" action="/new/approve"><input type="hidden" name="job" value="{{ job_id }}">
-  <button type="submit" style="padding:.4rem .8rem">Approve for training</button></form>
- <p class="muted">Approving saves the job for training.</p>
+ {% if job.can_train %}
+ <form method="post" action="/new/start"><input type="hidden" name="job" value="{{ job_id }}">
+  <button type="submit" style="padding:.4rem .8rem">Start training</button></form>
+ <p class="muted">Trains on Kaggle (about an hour). Test questions: MedQuAD questions containing "{{ job.test_word }}".
+ {% if audience == 'patients' %}Training adds plain-English MedlinePlus pages to the abstracts.{% endif %}</p>
+ {% else %}<p class="fail">Not trainable as is: {{ job.why_not }}</p>{% endif %}
 {% endif %}"""
 
 DISEASE_RE = re.compile(r"[A-Za-z0-9 \-',()]{2,80}")
@@ -155,8 +161,14 @@ def new_domain():
             job = {"scope_review": None, "recipe_review": None, "synonyms": [disease], "review_error": ""}
             try:
                 job["scope_review"], job["scope_provider"] = llm.review_scope(disease, audience)
+                name = job["scope_review"].get("name")
+                if isinstance(name, str) and DISEASE_RE.fullmatch(name.strip()) and name.strip().lower() != disease.lower():
+                    job["corrected_from"], disease = disease, name.strip()  # use the fixed spelling everywhere below
+                    sc["disease"] = disease
                 syn = job["scope_review"].get("synonyms") or []
-                job["synonyms"] = [t for t in syn if isinstance(t, str) and DISEASE_RE.fullmatch(t)][:4] or [disease]
+                # the typed (misspelt) name is dropped when corrected: it only adds noise to searches
+                job["synonyms"] = [t for t in syn if isinstance(t, str) and DISEASE_RE.fullmatch(t)
+                                   and t.lower() != (job.get("corrected_from") or "").lower()][:4] or [disease]
             except Exception as e:  # reviewer down or bad output: continue with rules only
                 job["review_error"] = str(e)[:120]
             try:
@@ -165,13 +177,21 @@ def new_domain():
                 error, job = f"Could not reach a data source: {type(e).__name__}. Try again.", None
             else:
                 recipe, warnings = scope_mod.decide(sc, sources)
+                verdict = (job["scope_review"] or {}).get("verdict")
+                tw = (job["scope_review"] or {}).get("test_word")
+                job["test_word"] = tw.strip().lower() if isinstance(tw, str) and DISEASE_RE.fullmatch(tw.strip()) \
+                    else re.sub(r"^type [12] ", "", disease.lower())
+                job["why_not"] = ("the reviewer judged it " + verdict.replace("_", " ") if verdict in ("too_broad", "unsafe")
+                                  else "too little data for training" if recipe["skip_training"] else "")
+                job["can_train"] = not job["why_not"]
                 if job["scope_review"]:
                     try:
                         job["recipe_review"], job["recipe_provider"] = llm.review_recipe(sc, sources, recipe, warnings)
                     except Exception:
                         pass
                 path = scope_mod.save_job(sc, sources, recipe, warnings, reviews={k: job.get(k) for k in
-                    ("scope_review", "scope_provider", "recipe_review", "recipe_provider", "review_error")})
+                    ("scope_review", "scope_provider", "recipe_review", "recipe_provider", "review_error",
+                     "corrected_from", "test_word", "can_train", "why_not")})
                 job.update(sources=sources, recipe=recipe, warnings=warnings)
                 job_id = path.stem
     body = render_template_string(NEW_FORM, disease=disease, audience=audience, job=job, job_id=job_id, error=error)
@@ -194,7 +214,8 @@ LoRA on Qwen3-0.6B, then a test on MedQuAD answers. A kept adapter goes live on 
 <button type="submit" style="padding:.4rem .8rem" {{ 'disabled' if busy }}>Plan and start training</button>
 {% if busy %}<span class="muted"> <a href="/train/{{ busy }}">{{ busy.replace('_', ' ') }}</a> is training.</span>{% endif %}
 </form>
-<p class="muted">Other topic? <a href="/new">Check its scope and data first</a> (reviewer + data sources).</p>"""
+{% if custom %}<h2>Your own topics</h2><ul>{% for slug, j in custom %}<li><a href="/train/{{ slug }}">{{ j.term or slug }}</a>: {{ j.state }}</li>{% endfor %}</ul>{% endif %}
+<p>Other topic? <a href="/new">Check its scope and data, then start training</a> (reviewer, spelling fix, data sources).</p>"""
 
 TRAIN_JOB = """
 <h1>Training: {{ name }}</h1>
@@ -226,14 +247,16 @@ def train_page():
             return redirect(f"/train/{slug}", 303)
         except Exception as e:  # busy, or Kaggle refused (token, quota): show it
             error = f"Could not start: {e}"[:300]
-    body = render_template_string(TRAIN, catalog=train_mod.CATALOG, jobs=train_mod.all_jobs(), busy=train_mod.busy(),
+    jobs = train_mod.all_jobs()
+    custom = [(k, j) for k, j in jobs.items() if k not in train_mod.TOPICS and j]
+    body = render_template_string(TRAIN, catalog=train_mod.CATALOG, jobs=jobs, busy=train_mod.busy(), custom=custom,
                                   live=set(ask.topics()), error=error)
     return render_template_string(LAYOUT, title="Train", body=body)
 
 
 @app.route("/train/<slug>")
 def train_job(slug):
-    if slug not in train_mod.TOPICS:
+    if not train_mod.SLUG_RE.fullmatch(slug) or not (slug in train_mod.TOPICS or train_mod.load(slug)):
         abort(404)
     try:
         job = train_mod.refresh(slug)
@@ -249,17 +272,25 @@ def train_job(slug):
     return page.replace("<head>", '<head><meta http-equiv="refresh" content="20">', 1) if job["state"] == "running" else page
 
 
-@app.route("/new/approve", methods=["POST"])
-def approve_job():
+@app.route("/new/start", methods=["POST"])
+def start_custom():
     job_id = request.form.get("job", "")
     path = scope_mod.JOBS / f"{job_id}.json"
     if not re.fullmatch(r"[a-z0-9-]{1,60}", job_id) or not path.is_file():
         abort(404)
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["status"] = "approved"
+    rv = data["reviews"]
+    if not rv.get("can_train"):  # re-check server side: the button is only hidden
+        abort(400)
+    slug = job_id.replace("-", "_")[:40]
+    try:
+        train_mod.start(slug, term=data["scope"]["disease"], test=rv["test_word"], audience=data["scope"]["audience"])
+    except Exception as e:  # busy, or Kaggle refused
+        body = render_template_string("<h1>Could not start</h1><p class=\"fail\">{{ e }}</p><p><a href=\"/train\">Train page</a></p>", e=str(e)[:300])
+        return render_template_string(LAYOUT, title="Train", body=body)
+    data["status"] = "training"
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    body = f"<h1>Approved</h1><p>Job <code>{job_id}</code> is approved and saved in <code>jobs/{job_id}.json</code>. Training starts in phase 3.</p>"
-    return render_template_string(LAYOUT, title="Approved", body=body)
+    return redirect(f"/train/{slug}", 303)
 
 
 @app.before_request

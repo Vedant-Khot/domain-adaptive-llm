@@ -17,6 +17,8 @@ from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForLa
 p = argparse.ArgumentParser()
 p.add_argument("--disease", default="type 2 diabetes")
 p.add_argument("--test_term", default="diabetes", help="MedQuAD questions containing this word form the test set")
+p.add_argument("--audience", default="patients", choices=["patients", "clinicians"],
+               help="patients: also train on plain-English MedlinePlus pages, not only abstracts")
 p.add_argument("--n", type=int, default=20000)
 p.add_argument("--lr", type=float, default=2e-4)
 p.add_argument("--epochs", type=float, default=1)
@@ -38,6 +40,42 @@ qa = load_dataset("keivalya/MedQuad-MedicalQnADataset", split="train")
 qa = [r for r in qa if a.test_term in (r["Question"] or "").lower() and r["Answer"]]
 random.Random(0).shuffle(qa)
 test = qa[:150]
+assert len(test) >= 10, f"only {len(test)} MedQuAD questions contain '{a.test_term}': too few to judge the adapter"
+
+
+def medlineplus(term, retmax=20):  # top 20: further down, results drift off topic
+    """Plain-English MedlinePlus health-topic summaries (public domain) matching the term."""
+    import html, re, urllib.parse, urllib.request
+    url = "https://wsearch.nlm.nih.gov/ws/query?" + urllib.parse.urlencode({"db": "healthTopics", "term": term, "retmax": retmax})
+    x = urllib.request.urlopen(url, timeout=60).read().decode()
+    pages = []
+    for doc in re.findall(r"<document .*?</document>", x, re.S):
+        get = lambda k: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(html.unescape(
+            (re.search(rf'<content name="{k}">(.*?)</content>', doc, re.S) or [None, ""])[1])))).strip()
+        if get("FullSummary"):
+            pages.append(f"{get('title')}\n{get('FullSummary')}")
+    return pages
+
+
+def ngrams(text, n=12):
+    w = text.lower().split()
+    return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+mlp_used = 0
+if a.audience == "patients":
+    pages = medlineplus(a.disease)
+    test_grams = set().union(*(ngrams(r["Answer"]) for r in qa))  # all MedQuAD answers on the topic, not only the 150
+    clean = [pg for pg in pages if not ngrams(pg) & test_grams]  # a shared 12-word run = possible test leak
+    if clean:
+        # shortcut: repeat the few pages so they are ~10% of training words (else 18k abstracts drown them); swap for
+        # a larger plain-English source if answers start parroting MedlinePlus
+        rep = max(1, min(20, round(0.1 * sum(len(d.split()) for d in docs) / sum(len(pg.split()) for pg in clean))))
+        docs += clean * rep
+        mlp_used = len(clean)
+    print(f"MedlinePlus pages: {len(pages)} found, {len(clean)} after removing test overlap"
+          + (f", repeated x{rep}" if clean else ""))
+random.Random(1).shuffle(docs)
 print(f"train docs: {len(docs)}  test questions: {len(test)}")
 
 tok = AutoTokenizer.from_pretrained(MODEL)
@@ -112,6 +150,6 @@ model.save_pretrained(out / "adapter")
 # 4. Keep only if better: answers improve and general English rises < 10%
 keep = adapted["answer_ppl"] < base["answer_ppl"] and adapted["general_ppl"] < base["general_ppl"] * 1.10
 metrics = {"disease": a.disease, "model": MODEL, "train_docs": len(docs), "train_tokens": len(ids),
-           "test_questions": len(test), "lr": a.lr, "epochs": a.epochs, "base": base, "adapted": adapted, "keep": keep}
+           "test_questions": len(test), "audience": a.audience, "medlineplus_pages": mlp_used, "lr": a.lr, "epochs": a.epochs, "base": base, "adapted": adapted, "keep": keep}
 (out / "metrics.json").write_text(json.dumps(metrics, indent=2))
 print("KEEP" if keep else "DISCARD", json.dumps({k: v for k, v in metrics.items() if k not in ("base", "adapted")}))

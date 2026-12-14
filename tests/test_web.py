@@ -62,26 +62,44 @@ def test_decide_rules():
     assert w == ["Some datasets state no license: check before training on them."]
 
 
-def test_new_domain_flow(monkeypatch, tmp_path):
-    import json, scope
+def test_new_domain_flow_corrects_spelling_and_starts_training(monkeypatch, tmp_path):
+    import json, scope, llm
+    train = _train_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(scope, "JOBS", tmp_path / "jobs")
+    searched = []
+    monkeypatch.setattr(scope, "find_data", lambda d, a, syn=(): searched.append((d, list(syn))) or _src(50_000, lic="mit"))
+    monkeypatch.setattr(llm, "review_scope", lambda d, a: ({"verdict": "ok", "reason": "single disease",
+                        "narrower": "type 2 diabetes self-management", "name": "type 2 diabetes", "test_word": "diabetes",
+                        "synonyms": ["type 2 dibaties", "type 2 diabetes", "T2DM", "<bad>"]}, "groq"))
+    monkeypatch.setattr(llm, "review_recipe", lambda *x: ({"verdict": "approve", "reasons": ["fine"], "suggestions": []}, "groq"))
+    html = client.post("/new", data={"disease": "type 2 dibaties", "audience": "patients"}).get_data(as_text=True)
+    assert searched == [("type 2 diabetes", ["type 2 diabetes", "T2DM"])]  # fixed name used; typo and <bad> dropped
+    assert 'spelling corrected from "type 2 dibaties"' in html and "Use this scope" in html
+    assert "50,000" in html and "Start training" in html and "MedlinePlus" in html
+    api = FakeKaggle()
+    monkeypatch.setattr(train, "_api", lambda: api)
+    r = client.post("/new/start", data={"job": "type-2-diabetes-patients"})
+    assert r.status_code == 303 and r.headers["Location"].endswith("/train/type_2_diabetes_patients")
+    assert "('type_2_diabetes_patients', 'type 2 diabetes', 'diabetes', 'patients')" in api.pushed[0]["run.py"]
+    assert json.loads((tmp_path / "jobs" / "type-2-diabetes-patients.json").read_text())["status"] == "training"
+    assert "type 2 diabetes" in client.get("/train").get_data(as_text=True)  # listed under your own topics
+    assert "Training: type 2 diabetes patients" in client.get("/train/type_2_diabetes_patients").get_data(as_text=True)
+
+
+def test_new_domain_blocks_training_when_reviewer_says_unsafe(monkeypatch, tmp_path):
+    import scope, llm
     monkeypatch.setattr(scope, "JOBS", tmp_path)
     monkeypatch.setattr(scope, "find_data", lambda d, a, syn=(): _src(50_000, lic="mit"))
-    import llm
-    monkeypatch.setattr(llm, "review_scope", lambda d, a: ({"verdict": "ok", "reason": "single disease", "narrower": None,
-                        "synonyms": ["type 2 diabetes", "T2DM", "<bad>"]}, "mistral"))
-    monkeypatch.setattr(llm, "review_recipe", lambda *x: ({"verdict": "approve", "reasons": ["fine"], "suggestions": []}, "mistral"))
-    html = client.post("/new", data={"disease": "type 2 diabetes", "audience": "patients"}).get_data(as_text=True)
-    assert "50,000" in html and "Qwen/Qwen3-0.6B" in html and "Approve for training" in html
-    assert "single disease" in html and "type 2 diabetes, T2DM" in html and "&lt;bad&gt;" not in html
-    assert json.loads((tmp_path / "type-2-diabetes-patients.json").read_text())["status"] == "awaiting approval"
-    client.post("/new/approve", data={"job": "type-2-diabetes-patients"})
-    assert json.loads((tmp_path / "type-2-diabetes-patients.json").read_text())["status"] == "approved"
+    monkeypatch.setattr(llm, "review_scope", lambda d, a: ({"verdict": "unsafe", "reason": "dosing"}, "groq"))
+    html = client.post("/new", data={"disease": "insulin dosing", "audience": "patients"}).get_data(as_text=True)
+    assert "Start training" not in html and "judged it unsafe" in html
+    assert client.post("/new/start", data={"job": "insulin-dosing-patients"}).status_code == 400
 
 
 def test_new_domain_rejects_bad_input():
     html = client.post("/new", data={"disease": "<script>", "audience": "patients"}).get_data(as_text=True)
     assert "Use 2-80 letters" in html and "<script>" not in html.split("</form>")[0].split("value=")[1][:20]
-    assert client.post("/new/approve", data={"job": "../results"}).status_code == 404
+    assert client.post("/new/start", data={"job": "../results"}).status_code == 404
 
 
 def test_reviewer_falls_back_to_mistral(monkeypatch):
@@ -107,7 +125,7 @@ def test_new_domain_works_without_reviewer(monkeypatch, tmp_path):
         raise RuntimeError("all reviewers failed")
     monkeypatch.setattr(llm, "review_scope", down)
     html = client.post("/new", data={"disease": "asthma", "audience": "patients"}).get_data(as_text=True)
-    assert "Reviewer unavailable" in html and "Approve for training" in html
+    assert "Reviewer unavailable" in html and "Start training" in html and 'containing "asthma"' in html
 
 
 def test_route_picks_adapter_by_keyword(tmp_path, monkeypatch):
@@ -158,7 +176,7 @@ def test_train_start_pushes_one_topic_and_blocks_a_second(tmp_path, monkeypatch)
     api = FakeKaggle()
     train.start("asthma", api)
     code = api.pushed[0]["run.py"]
-    assert "TOPICS = [('asthma', 'asthma', 'asthma')]" in code and "lora-asthma" in api.pushed[0]["kernel-metadata.json"]
+    assert "TOPICS = [('asthma', 'asthma', 'asthma', 'patients')]" in code and code.count("TOPICS = [") == 1 and "lora-asthma" in api.pushed[0]["kernel-metadata.json"]
     assert train.busy() == "asthma"
     with pytest.raises(RuntimeError):
         train.start("stroke", api)
