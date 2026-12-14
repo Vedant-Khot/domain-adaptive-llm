@@ -8,9 +8,9 @@ os.chdir("/kaggle/working/repo")
 subprocess.run([sys.executable, "-m", "pip", "install", "-q", "peft", "transformers>=4.51", "datasets"], check=True)
 subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)  # breaks new peft
 OUT = "/kaggle/working/llm_adapters"
-TOPICS = [("diabetes", "type 2 diabetes", "diabetes"), ("hypertension", "hypertension", "blood pressure"),
-          ("asthma", "asthma", "asthma"), ("depression", "depression", "depression"),
-          ("heart_failure", "heart failure", "heart failure")]
+# heart_failure and hypertension were kept from version 4; retrain the three that ran out of memory
+TOPICS = [("diabetes", "type 2 diabetes", "diabetes"), ("asthma", "asthma", "asthma"),
+          ("depression", "depression", "depression")]
 for name, disease, term in reversed(TOPICS):  # Colab goes forward, so the two meet in the middle
     print("=== training", name, flush=True)
     r = subprocess.run([sys.executable, "train_lora.py", "--disease", disease, "--test_term", term, "--out", f"{OUT}/{name}"])
