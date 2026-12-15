@@ -176,11 +176,13 @@ def topic_index(topic):
 
 
 def search_sources(question, topic=None, k=3):
-    """Retrieve up to k unique chunks from the active topic corpus (if any) and general medical corpus."""
+    """Retrieve up to k unique chunks from the active topic corpus (and general medical corpus for medical topics)."""
     if not question.strip():
         return []
     t_idx = topic_index(topic) if topic else None
     t_hits = t_idx.search(question, k=k) if t_idx else []
+    if topic and topic_domain(topic) != "medical":
+        return t_hits[:k]  # keep non-medical topics (e.g. finance) isolated from PubMed abstracts
     g_hits = index().search(question, k=k)
     merged, seen = [], set()
     # Interleave topic-specific hits first so trained domain knowledge leads, keeping general hits for breadth
@@ -225,8 +227,12 @@ def topic_profiles():
             continue  # skip adapters trained on a different base model (e.g. 0.6B)
         kws = [k.lower() for k in meta["keywords"]]
         desc = meta.get("description") or f"{f.parent.name.replace('_', ' ')}: {', '.join(kws)}"
-        found[f.parent.name] = {"keywords": kws, "description": desc}
+        found[f.parent.name] = {"keywords": kws, "description": desc, "domain_type": meta.get("domain_type", "medical")}
     return found
+
+
+def topic_domain(topic):
+    return topic_profiles().get(topic, {}).get("domain_type", "medical") if topic else "medical"
 
 
 @lru_cache(maxsize=1)
@@ -234,21 +240,21 @@ def topics():
     return {t: info["keywords"] for t, info in topic_profiles().items()}
 
 
-def route(question, semantic=True, threshold=ROUTE_THRESHOLD):
-    """Route by exact whole-word keyword match first, then semantic similarity via dense embeddings."""
+def route_with_reason(question, semantic=True, threshold=ROUTE_THRESHOLD):
+    """Return (topic, reason) where reason is 'keyword', 'semantic', or 'none'."""
     t_map = topics()
     if not t_map:
-        return None
+        return None, "none"
     words = " " + " ".join(tokenize(question)) + " "
     hits = {t: sum(f" {k} " in words for k in kws) for t, kws in t_map.items()}
     best = max(hits, key=hits.get, default=None)
     if best and hits[best]:
-        return best
+        return best, "keyword"
     if not semantic:
-        return None
+        return None, "none"
     embed_fn = _embedder()
     if embed_fn is None:
-        return None
+        return None, "none"
     try:
         profiles = topic_profiles()
         names = list(profiles)
@@ -256,9 +262,14 @@ def route(question, semantic=True, threshold=ROUTE_THRESHOLD):
         vecs = embed_fn([question] + descs).float()
         sims = (vecs[1:] @ vecs[0]).tolist()
         best_idx = max(range(len(names)), key=sims.__getitem__)
-        return names[best_idx] if sims[best_idx] >= threshold else None
+        return (names[best_idx], "semantic") if sims[best_idx] >= threshold else (None, "none")
     except Exception:
-        return None
+        return None, "none"
+
+
+def route(question, semantic=True, threshold=ROUTE_THRESHOLD):
+    """Route by exact whole-word keyword match first, then semantic similarity via dense embeddings."""
+    return route_with_reason(question, semantic=semantic, threshold=threshold)[0]
 
 
 @lru_cache(maxsize=1)
@@ -288,11 +299,20 @@ def answer(question, sources, topic=None):
         m.set_adapter(topic)
     plain = m.disable_adapter() if (topic is None and hasattr(m, "disable_adapter")) else contextlib.nullcontext()
     numbered = "\n\n".join(f"[{i}] {s[:1500]}" for i, s in enumerate(sources, 1))
+    is_med = topic_domain(topic) == "medical"
+    sys_msg = (
+        "You are a careful medical assistant. Answer briefly in plain English. "
+        "Use the numbered PubMed abstracts only if relevant and cite them like [1]; ignore irrelevant ones without "
+        "mentioning them. If none cover the question, answer from general medical knowledge and say so."
+    ) if is_med else (
+        "You are a helpful domain assistant. Answer clearly and concisely in plain English. "
+        "Use the numbered reference documents only if relevant and cite them like [1]; ignore irrelevant ones without "
+        "mentioning them. If none cover the question, answer from general knowledge and say so."
+    )
+    doc_label = "Abstracts" if is_med else "Documents"
     messages = [
-        {"role": "system", "content": "You are a careful medical assistant. Answer briefly in plain English. "
-         "Use the numbered PubMed abstracts only if relevant and cite them like [1]; ignore irrelevant ones without "
-         "mentioning them. If none cover the question, answer from general medical knowledge and say so."},
-        {"role": "user", "content": f"Abstracts:\n{numbered or '(none found)'}\n\nQuestion: {question}"},
+        {"role": "system", "content": sys_msg},
+        {"role": "user", "content": f"{doc_label}:\n{numbered or '(none found)'}\n\nQuestion: {question}"},
     ]
     prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
     ids = tok(prompt, return_tensors="pt").to(m.device)

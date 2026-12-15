@@ -23,6 +23,11 @@ ASK_SYSTEM = (
     "Use the numbered PubMed abstracts only if relevant and cite them like [1]; ignore irrelevant ones without "
     "mentioning them. If none cover the question, answer from general medical knowledge and say so."
 )
+GENERAL_ASK_SYSTEM = (
+    "You are a helpful domain assistant. Answer clearly and concisely in plain English. "
+    "Use the numbered reference documents only if relevant and cite them like [1]; ignore irrelevant ones without "
+    "mentioning them. If none cover the question, answer from general knowledge and say so."
+)
 
 
 def parse_args(argv=None):
@@ -41,6 +46,8 @@ def parse_args(argv=None):
     p.add_argument("--hf_column", default="", help="text column in Hugging Face dataset (auto-detected if empty)")
     p.add_argument("--hf_max_docs", type=int, default=5000, help="maximum documents to take from Hugging Face dataset")
     p.add_argument("--keywords", default="", help="comma-separated routing keywords for topic.json")
+    p.add_argument("--domain_type", default="auto", choices=["auto", "medical", "general"],
+                   help="domain category stored in topic.json (controls RAG isolation and assistant prompt)")
     p.add_argument("--sft", action="store_true", help="Stage 2: follow CPT with Q&A instruction tuning (SFT)")
     p.add_argument("--sft_epochs", type=float, default=1.0, help="Stage 2 SFT epochs")
     p.add_argument("--sft_lr", type=float, default=1e-4, help="Stage 2 SFT learning rate")
@@ -86,13 +93,44 @@ def load_hf_docs(repo_id, split="train", column="", max_docs=5000):
             text = str(row.get(col) or "").strip()
         elif "question" in cols and "answer" in cols:
             text = f"{row[cols['question']]}\n{row[cols['answer']]}".strip()
+        elif "instruction" in cols and "output" in cols:
+            inp = str(row.get(cols["input"]) or "").strip() if "input" in cols else ""
+            q = f"{row[cols['instruction']]}\n{inp}".strip() if inp else str(row[cols["instruction"]]).strip()
+            text = f"{q}\n{row[cols['output']]}".strip()
         else:
-            raise ValueError(f"{repo_id}: need column {column or TEXT_COLUMNS} or question+answer; found {ds.column_names}")
+            raise ValueError(f"{repo_id}: need column {column or TEXT_COLUMNS}, question+answer, or instruction+output; found {ds.column_names}")
         if len(text) >= 20:
             docs.append(text)
             if len(docs) >= max_docs:
                 break
     return docs
+
+
+def load_hf_qa(repo_id, split="train", max_examples=1000):
+    """Extract structured {question, answer, context} rows if an HF dataset has Q&A or instruction columns."""
+    try:
+        ds = load_dataset(repo_id, split=split)
+    except Exception:
+        return []
+    cols = {c.lower(): c for c in ds.column_names}
+    pairs = []
+    for row in ds:
+        q = a = ctx = ""
+        if "question" in cols and ("answer" in cols or "long_answer" in cols):
+            q = str(row.get(cols["question"]) or "").strip()
+            a = str(row.get(cols.get("long_answer") or cols["answer"]) or "").strip()
+            ctx = str(row.get(cols["context"]) or "").strip() if "context" in cols else ""
+        elif "instruction" in cols and "output" in cols:
+            q = str(row.get(cols["instruction"]) or "").strip()
+            ctx = str(row.get(cols["input"]) or "").strip() if "input" in cols else ""
+            a = str(row.get(cols["output"]) or "").strip()
+        else:
+            break
+        if q and len(a) >= 15:
+            pairs.append({"question": q, "answer": a[:1800], "context": ctx[:1500]})
+            if len(pairs) >= max_examples:
+                break
+    return pairs
 
 
 def load_medquad(test_term):
@@ -120,7 +158,8 @@ def split_heldout(docs, seed=0):
     return [" ".join(words[:cut])], [" ".join(words[cut:]) or items[0]]
 
 
-def build_sft_pairs(disease, test_term, test_grams, extra_qa_path="", medquad_extra=(), max_examples=1000):
+def build_sft_pairs(disease, test_term, test_grams, extra_qa_path="", medquad_extra=(),
+                    hf_qa_pairs=(), domain_type="medical", max_examples=1000):
     """Gather leak-filtered structured (question, answer, context) tuples for Stage 2 SFT."""
     pairs = []
     seen_q = set()
@@ -140,41 +179,45 @@ def build_sft_pairs(disease, test_term, test_grams, extra_qa_path="", medquad_ex
                 row = json.loads(line)
                 _add(row.get("question"), row.get("answer"), row.get("context", ""))
 
+    for row in hf_qa_pairs:
+        _add(row.get("question"), row.get("answer"), row.get("context", ""))
+
     for r in medquad_extra:
         _add(r.get("Question"), r.get("Answer"))
 
-    # Add PubMedQA (topic-matching first, then general RAG-citation examples up to max_examples)
-    try:
-        pqa = load_dataset("qiaojin/PubMedQA", "pqa_labeled", split="train")
-        terms = {w for w in (disease.lower(), test_term.lower()) if w}
-        topic_rows, other_rows = [], []
-        for r in pqa:
-            ctx = " ".join((r.get("context") or {}).get("contexts") or [])
-            q, ans = r.get("question") or "", r.get("long_answer") or ""
-            if any(t in q.lower() or t in ctx.lower() for t in terms):
-                topic_rows.append((q, ans, ctx))
-            else:
-                other_rows.append((q, ans, ctx))
-        for q, ans, ctx in topic_rows:
-            _add(q, f"{ans} [1]" if ctx else ans, ctx)
-        for q, ans, ctx in other_rows[:300]:  # general RAG grounding + citation style replay
-            if len(pairs) >= max_examples:
-                break
-            _add(q, f"{ans} [1]" if ctx else ans, ctx)
-    except Exception as e:
-        print(f"PubMedQA SFT source skipped ({type(e).__name__})", flush=True)
+    # Only mix biomedical PubMedQA replay when adapting a medical domain
+    if domain_type == "medical":
+        try:
+            pqa = load_dataset("qiaojin/PubMedQA", "pqa_labeled", split="train")
+            terms = {w for w in (disease.lower(), test_term.lower()) if w}
+            topic_rows, other_rows = [], []
+            for r in pqa:
+                ctx = " ".join((r.get("context") or {}).get("contexts") or [])
+                q, ans = r.get("question") or "", r.get("long_answer") or ""
+                if any(t in q.lower() or t in ctx.lower() for t in terms):
+                    topic_rows.append((q, ans, ctx))
+                else:
+                    other_rows.append((q, ans, ctx))
+            for q, ans, ctx in topic_rows:
+                _add(q, f"{ans} [1]" if ctx else ans, ctx)
+            for q, ans, ctx in other_rows[:300]:  # general RAG grounding + citation style replay
+                if len(pairs) >= max_examples:
+                    break
+                _add(q, f"{ans} [1]" if ctx else ans, ctx)
+        except Exception as e:
+            print(f"PubMedQA SFT source skipped ({type(e).__name__})", flush=True)
 
     return pairs[:max_examples]
 
 
-def encode_sft_examples(pairs, tok, max_len=768):
+def encode_sft_examples(pairs, tok, max_len=768, system_prompt=ASK_SYSTEM, doc_label="Abstracts"):
     """Format SFT pairs in Qwen chat template, masking prompt tokens with -100 so loss trains answers only."""
     encoded = []
     for p in pairs:
         if p["context"]:
             msgs = [
-                {"role": "system", "content": ASK_SYSTEM},
-                {"role": "user", "content": f"Abstracts:\n[1] {p['context']}\n\nQuestion: {p['question']}"},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"{doc_label}:\n[1] {p['context']}\n\nQuestion: {p['question']}"},
             ]
         else:
             msgs = [{"role": "user", "content": p["question"]}]
@@ -278,8 +321,8 @@ def main(argv=None):
                         "--exclude_year", "0", "--n", str(a.n), "--out", str(data_dir)], check=True, env=env)
         docs += [d for d in (data_dir / "train.txt").read_text(encoding="utf-8").split("<|endoftext|>") if d.strip()]
 
-    # 2. Test set (MedQuAD if >= 10 matching questions, else 10% held-out validation split)
-    qa = load_medquad(a.test_term)
+    # 2. Test set (MedQuAD if medical & >= 10 matching questions, else 10% held-out validation split)
+    qa = [] if a.domain_type == "general" else load_medquad(a.test_term)
     medquad_extra = []
     if len(qa) >= 10:
         random.Random(0).shuffle(qa)
@@ -292,12 +335,19 @@ def main(argv=None):
         eval_mode = "heldout_val"
         test_grams = set()
 
+    domain_type = a.domain_type if a.domain_type != "auto" else (
+        "medical" if (use_pubmed or use_medlineplus or eval_mode == "medquad") else "general"
+    )
+
     hf_used = 0
+    hf_qa_pairs = []
     if use_hf:
         hf_docs = load_hf_docs(a.hf_dataset.strip(), a.hf_split, a.hf_column, a.hf_max_docs)
         clean_hf = [d for d in hf_docs if not test_grams or not (ngrams(d) & test_grams)]
         hf_used = len(clean_hf)
         docs += clean_hf
+        if a.sft:
+            hf_qa_pairs = load_hf_qa(a.hf_dataset.strip(), a.hf_split, a.sft_max)
         print(f"HF dataset {a.hf_dataset}: {len(hf_docs)} docs, {hf_used} kept", flush=True)
 
     upload_used = 0
@@ -388,8 +438,12 @@ def main(argv=None):
     # 3b. Optional Stage 2: Q&A instruction tuning (SFT) on structured pairs
     sft_used = 0
     if a.sft:
-        sft_pairs = build_sft_pairs(a.disease, a.test_term, test_grams, a.sft_data, medquad_extra, a.sft_max)
-        sft_rows = encode_sft_examples(sft_pairs, tok, max_len=max(a.ctx, 768))
+        sft_pairs = build_sft_pairs(a.disease, a.test_term, test_grams, a.sft_data, medquad_extra,
+                                    hf_qa_pairs, domain_type, a.sft_max)
+        sys_prompt = ASK_SYSTEM if domain_type == "medical" else GENERAL_ASK_SYSTEM
+        doc_label = "Abstracts" if domain_type == "medical" else "Documents"
+        sft_rows = encode_sft_examples(sft_pairs, tok, max_len=max(a.ctx, 768),
+                                       system_prompt=sys_prompt, doc_label=doc_label)
         if sft_rows:
             sft_used = len(sft_rows)
             print(f"Stage 2 SFT: training on {sft_used} Q&A pairs", flush=True)
@@ -424,7 +478,7 @@ def main(argv=None):
     kws = [k.strip().lower() for k in a.keywords.split(",") if k.strip()] if a.keywords.strip() else []
     if not kws:
         kws = sorted({k for k in (a.test_term.strip().lower(), a.disease.lower().removeprefix("type 2 ").removeprefix("type 1 ")) if k})
-    topic_meta = {"base_model": MODEL, "disease": a.disease, "keywords": kws,
+    topic_meta = {"base_model": MODEL, "domain_type": domain_type, "disease": a.disease, "keywords": kws,
                   "description": f"{a.disease}: {', '.join(kws)}"}
     (out / "adapter" / "topic.json").write_text(json.dumps(topic_meta), encoding="utf-8")
 
@@ -432,6 +486,7 @@ def main(argv=None):
     keep = adapted["answer_ppl"] < base["answer_ppl"] and adapted["general_ppl"] < base["general_ppl"] * 1.10
     metrics = {
         "disease": a.disease,
+        "domain_type": domain_type,
         "model": MODEL,
         "eval_mode": eval_mode,
         "train_docs": len(docs),

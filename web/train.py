@@ -64,10 +64,13 @@ def local_log_path(slug):
 def _api():
     if os.environ.get("KAGGLE_API_KEY") and not os.environ.get("KAGGLE_API_TOKEN"):
         os.environ["KAGGLE_API_TOKEN"] = os.environ["KAGGLE_API_KEY"]  # the name stored in the llm-keys secret
-    from kaggle.api.kaggle_api_extended import KaggleApi  # lazy: importing `kaggle` itself authenticates
-    api = KaggleApi()
-    api.authenticate()
-    return api
+    try:
+        from kaggle.api.kaggle_api_extended import KaggleApi  # lazy: importing `kaggle` itself authenticates
+        api = KaggleApi()
+        api.authenticate()
+        return api
+    except SystemExit as e:
+        raise RuntimeError("Kaggle credentials not configured (set KAGGLE_API_TOKEN or ~/.kaggle/access_token)") from e
 
 
 def kernel_id(slug):
@@ -158,7 +161,8 @@ def _pid_alive(pid):
 
 def start(slug, api=None, term=None, test=None, audience="patients", upload=None, upload_mode="add",
           runner=None, use_pubmed=True, use_medlineplus=True, hf_dataset="", hf_column="",
-          n=20000, epochs=1, lr=2e-4, ctx=512, keywords="", sft=False, sft_data=None, launcher=None):
+          n=20000, epochs=1, lr=2e-4, ctx=512, keywords="", sft=False, sft_data=None,
+          domain_type="auto", launcher=None):
     """Start a topic-adapter run on local GPU or Kaggle."""
     if slug in TOPICS:
         term, test, _ = TOPICS[slug]
@@ -207,12 +211,15 @@ def start(slug, api=None, term=None, test=None, audience="patients", upload=None
             cmd.append("--sft")
             if sft_data:
                 cmd += ["--sft_data", str(sft_data)]
+        if domain_type in ("medical", "general"):
+            cmd += ["--domain_type", domain_type]
         if keywords:
             cmd += ["--keywords", keywords]
         proc = (launcher or _spawn_local)(cmd, local_log_path(slug))
         _PROCS[slug] = proc
         job = {
-            "topic": slug, "runner": "local", "base_model": "Qwen/Qwen3-1.7B", "kernel": local_gpu_name() or "local GPU",
+            "topic": slug, "runner": "local", "base_model": "Qwen/Qwen3-1.7B", "domain_type": domain_type,
+            "kernel": local_gpu_name() or "local GPU",
             "pid": getattr(proc, "pid", None), "state": "running", "started": time.strftime("%Y-%m-%d %H:%M"),
             "term": term, "test_word": test, "audience": audience,
             "upload_mode": upload_mode if upload else None,

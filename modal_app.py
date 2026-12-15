@@ -22,6 +22,7 @@ image = (
     .add_local_dir("docs", f"{APP_DIR}/docs")
     .add_local_file("results.json", f"{APP_DIR}/results.json")
     .add_local_file("prepare_pubmed.py", f"{APP_DIR}/prepare_pubmed.py")  # PubMed check on the New domain page
+    .add_local_file("llm_tracer.html", f"{APP_DIR}/llm_tracer.html")  # /learn/tracer interactive math visualizer
     .add_local_file("kaggle_adapters/run.py", f"{APP_DIR}/kaggle_adapters/run.py")  # Train page: Kaggle runner template
 )
 app = modal.App("domain-adaptive-llm", image=image)

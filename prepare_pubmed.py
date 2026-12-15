@@ -37,8 +37,8 @@ def main():
 
     abstracts = []
     for query, n in queries:
-        n = min(n, 9999)  # PubMed refuses retstart >= 10000 per search
         s = json.loads(get("esearch.fcgi", db="pubmed", term=query, retmax=0, usehistory="y", retmode="json"))["esearchresult"]
+        n = min(n, int(s.get("count", 0)), 9999)  # PubMed errors if retstart >= count or >= 10000
         for start in range(0, n, 200):
             abstracts += fetch_batch(s, start, min(200, n - start))
             print(f"fetched {len(abstracts)} abstracts")

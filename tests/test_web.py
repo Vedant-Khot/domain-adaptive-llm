@@ -104,6 +104,9 @@ def test_new_domain_rejects_bad_input():
     html = client.post("/new", data={"disease": "<script>", "audience": "patients"}).get_data(as_text=True)
     assert "Use 2-80 letters" in html and "<script>" not in html.split("</form>")[0].split("value=")[1][:20]
     assert client.post("/new/start", data={"job": "../results"}).status_code == 404
+    import app as app_mod
+    assert app_mod.DISEASE_RE.fullmatch("mergers & acquisitions / M&A")
+    assert app_mod.DISEASE_RE.fullmatch("U.S. 401(k) & taxes")
 
 
 def test_reviewer_falls_back_to_mistral(monkeypatch):
@@ -511,3 +514,105 @@ def test_sft_helpers_and_qa_upload(monkeypatch, tmp_path):
     }, content_type="multipart/form-data")
     assert r.status_code == 303
     assert "--sft" in captured[0] and "--sft_data" in captured[0]
+
+
+def test_kaggle_missing_token_does_not_exit_server(monkeypatch):
+    import sys, types, train
+    fake_mod = types.ModuleType("kaggle.api.kaggle_api_extended")
+    class FakeKaggleApi:
+        def authenticate(self):
+            raise SystemExit(1)
+    fake_mod.KaggleApi = FakeKaggleApi
+    monkeypatch.setitem(sys.modules, "kaggle", types.ModuleType("kaggle"))
+    monkeypatch.setitem(sys.modules, "kaggle.api", types.ModuleType("kaggle.api"))
+    monkeypatch.setitem(sys.modules, "kaggle.api.kaggle_api_extended", fake_mod)
+    with pytest.raises(RuntimeError, match="Kaggle credentials"):
+        train._api()
+
+
+def test_learn_and_tracer_pages(monkeypatch):
+    import ask
+    html = client.get("/learn").get_data(as_text=True)
+    assert "Inside LoRA" in html and "How Adapter Routing Happens" in html and "Worked Example Trace" in html and "Tokenization Inspector" in html
+    monkeypatch.setattr(ask, "route_with_reason", lambda q: ("asthma", "keyword"))
+    monkeypatch.setattr(ask, "search_sources", lambda q, topic=None, k=3: ["Asthma guide\nInhaled corticosteroids."])
+    post_html = client.post("/learn", data={"tok_text": "pembrolizumab asthma", "sim_q": "asthma inhaler"}).get_data(as_text=True)
+    assert "Routed adapter: asthma" in post_html and "Inhaled corticosteroids." in post_html
+    assert client.get("/learn/tracer").status_code == 200
+    tr_html = client.get("/learn/training").get_data(as_text=True)
+    assert "Complete Training Flow" in tr_html and "Perplexity (PPL)" in tr_html and "Causal Mask Gradient Proof" in tr_html
+
+
+def test_prepare_pubmed_clamps_to_available_count(monkeypatch, tmp_path):
+    import json, sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import prepare_pubmed
+
+    fetched_calls = []
+
+    def fake_get(endpoint, **params):
+        if endpoint == "esearch.fcgi":
+            return json.dumps({"esearchresult": {"count": "5", "querykey": "1", "webenv": "w"}}).encode()
+        fetched_calls.append((params["retstart"], params["retmax"]))
+        return b"<PubmedArticleSet><Article><ArticleTitle>T</ArticleTitle><AbstractText>Body</AbstractText></Article></PubmedArticleSet>"
+
+    monkeypatch.setattr(prepare_pubmed, "get", fake_get)
+    monkeypatch.setattr(prepare_pubmed.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["prepare_pubmed.py", "--n", "800", "--out", str(tmp_path)])
+    prepare_pubmed.main()
+    assert fetched_calls == [(0, 5)]
+
+
+def test_non_medical_finance_isolation_and_new_domain(monkeypatch, tmp_path):
+    import json, sys, ask, scope, llm
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import train_lora
+
+    # 1. Finance RAG never pulls medical CORPUS docs
+    (tmp_path / "adapters" / "finance").mkdir(parents=True)
+    (tmp_path / "adapters" / "finance" / "topic.json").write_text(json.dumps({
+        "base_model": ask.MODEL_ID, "domain_type": "general", "keywords": ["finance", "balance sheet"]
+    }))
+    (tmp_path / "corpora").mkdir()
+    (tmp_path / "corpora" / "finance.txt").write_text("Balance sheet shows assets and liabilities.", encoding="utf-8")
+    med = tmp_path / "med.txt"
+    med.write_text("Diabetes insulin paper.<|endoftext|>Asthma airway study.", encoding="utf-8")
+    monkeypatch.setattr(ask, "ADAPTERS", tmp_path / "adapters")
+    monkeypatch.setattr(ask, "CORPORA_DIR", tmp_path / "corpora")
+    monkeypatch.setattr(ask, "CORPUS", [med])
+    monkeypatch.setattr(ask, "_embedder", lambda: None)
+    ask.clear_caches()
+    try:
+        hits = ask.search_sources("balance sheet", topic="finance", k=3)
+        assert hits == ["Balance sheet shows assets and liabilities."]
+        assert ask.topic_domain("finance") == "general"
+    finally:
+        ask.clear_caches()
+
+    # 2. HF instruction+output extraction & skipping PubMedQA for general domains
+    class FakeFin(list):
+        column_names = ["instruction", "input", "output"]
+    monkeypatch.setattr(train_lora, "load_dataset", lambda repo, split="train": FakeFin([
+        {"instruction": "What is EBITDA?", "input": "", "output": "Earnings before interest, taxes, depreciation, and amortization."}
+    ]))
+    qa = train_lora.load_hf_qa("gbharti/finance-alpaca", max_examples=5)
+    assert len(qa) == 1 and qa[0]["question"] == "What is EBITDA?"
+    sft = train_lora.build_sft_pairs("finance", "finance", set(), hf_qa_pairs=qa, domain_type="general")
+    assert len(sft) == 1
+
+    # 3. /new with domain_type=general skips PubMed, shows Select dataset button, and launches with --domain_type general
+    train = _train_tmp(monkeypatch, tmp_path)
+    monkeypatch.setattr(scope, "JOBS", tmp_path / "jobs")
+    monkeypatch.setattr(scope, "search_datasets", lambda d, w: [
+        {"site": "Hugging Face", "name": "gbharti/finance-alpaca", "url": "https://huggingface.co/datasets/gbharti/finance-alpaca", "license": "mit", "popularity": "10,000 downloads"}
+    ])
+    monkeypatch.setattr(llm, "review_scope", lambda d, a, domain_type="medical": ({"verdict": "ok", "reason": "focused", "test_word": "finance"}, "groq"))
+    monkeypatch.setattr(llm, "review_recipe", lambda *x: ({"verdict": "approve"}, "groq"))
+    html = client.post("/new", data={"disease": "personal finance", "domain_type": "general", "audience": "patients"}).get_data(as_text=True)
+    assert "Start training" in html and "gbharti/finance-alpaca" in html and "Select dataset" in html
+    captured = []
+    monkeypatch.setattr(train, "_spawn_local", lambda cmd, lp: captured.append(cmd) or _FakeProc(rc=None))
+    r = client.post("/new/start", data={"job": "personal-finance-patients", "sources_form": "1",
+                                        "runner": "local", "hf_dataset": "gbharti/finance-alpaca", "sft": "1"})
+    assert r.status_code == 303
+    assert "--domain_type" in captured[0] and "general" in captured[0] and "--no_pubmed" in captured[0]

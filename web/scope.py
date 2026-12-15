@@ -42,7 +42,9 @@ def hf_dataset(repo_id):
             "ok": True, "downloads": info.downloads}
 
 
-def find_data(disease, audience, synonyms=()):
+def find_data(disease, audience, synonyms=(), domain_type="medical"):
+    if domain_type != "medical":
+        return []
     found = [pubmed_count(disease, synonyms)]
     if audience == "patients":
         found.append(medlineplus_count(disease))
@@ -53,6 +55,12 @@ def find_data(disease, audience, synonyms=()):
 def decide(scope, sources):
     """Hard rules from docs/brainstorming.md §6. Returns recipe + warnings."""
     warnings = []
+    if scope.get("domain_type", "medical") != "medical":
+        return {
+            "base": "Qwen/Qwen3-1.7B", "method": "LoRA (r=16, alpha=32)", "lr": 2e-4, "epochs": 1,
+            "train_docs": "from HF dataset / upload", "train_tokens": "varies",
+            "gpu_hours_estimate": "0.3–0.8", "rag": "on (per-topic hybrid RAG)", "skip_training": False,
+        }, warnings
     pubmed = next(s for s in sources if s["source"] == "PubMed abstracts")["count"]
     if pubmed > 200_000:
         warnings.append(f"Scope looks broad ({pubmed:,} abstracts). Consider a narrower disease or sub-topic.")
@@ -106,7 +114,7 @@ def search_datasets(disease, word, n=5):
                               "popularity": f"{d.vote_count or 0:,} votes"})
                 if sum(f["site"] == "Kaggle" for f in found) == n:
                     break
-    except Exception:
+    except (Exception, SystemExit):
         pass
     return found
 

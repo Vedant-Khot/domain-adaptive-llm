@@ -53,8 +53,17 @@ RECIPE_SYSTEM = ("You review a training recipe for adapting Qwen3-1.7B with LoRA
                  '"reasons" (list of short strings), "suggestions" (list of short strings).')
 
 
-def review_scope(disease, audience):
-    return ask_json(SCOPE_SYSTEM, json.dumps({"scope": disease, "audience": audience}))
+GENERAL_SCOPE_SYSTEM = ("You review the scope for adapting a small (1.7B) domain language model (e.g. finance, legal, code). "
+                        "Judge if the scope is a focused topic (good), too broad, or unsafe as a core use. "
+                        'JSON keys: "verdict" ("ok"|"too_broad"|"unsafe"), "reason" (one sentence), '
+                        '"narrower" (a better scope string, or null), "synonyms" (up to 4 search terms for the topic), '
+                        '"name" (the scope with spelling fixed, else as given), '
+                        '"test_word" (one lowercase keyword a question about this topic would contain).')
+
+
+def review_scope(disease, audience, domain_type="medical"):
+    sys_p = SCOPE_SYSTEM if domain_type == "medical" else GENERAL_SCOPE_SYSTEM
+    return ask_json(sys_p, json.dumps({"scope": disease, "audience": audience, "domain_type": domain_type}))
 
 
 def review_recipe(scope, sources, recipe, warnings):

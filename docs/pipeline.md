@@ -69,6 +69,7 @@ python web/app.py   →  http://127.0.0.1:5000
 | Ask (`/ask`) | ✅ | Dynamic per-topic **hybrid RAG** (`web/ask.py`: chunking + BM25 + `BAAI/bge-small-en-v1.5` embeddings combined via RRF) over the active topic's corpus (`kaggle_out_v5/corpora/<topic>.txt`) and the general v5 abstracts, top 3 as sources; **Qwen3-1.7B** (on GPU `bf16` when available) answers with the routed topic LoRA adapter (keyword match + semantic similarity fallback, filtering adapters to `Qwen3-1.7B`) |
 | Train (`/train`) | ✅ | Pick a catalog topic or enter a custom topic, choose data sources (PubMed count, MedlinePlus, Hugging Face dataset, or uploaded `.txt`/`.csv`/`.jsonl`), optionally enable **Stage 2 Q&A tuning (`--sft`)** and training settings (`epochs`, `ctx`), and run either on **Local GPU** (`train_lora.py` subprocess with live log streaming) or **Kaggle**. Kept adapters install into `kaggle_out_v5/adapters/` and go live on Ask |
 | New domain (`/new`) | ✅ | Scope check for a topic outside the catalog: reviewer + data sources + recipe (linked from Train) |
+| Learn (`/learn`, `/learn/training`, `/learn/tracer`) | ✅ | Architecture & adapter-routing walkthrough (`/learn`), dedicated model training/hyperparameters/perplexity/evals/tests guide (`/learn/training`), live BPE & RAG dry-run labs, and the interactive `llm_tracer.html` math visualizer |
 | Docs (`/docs/...`) | ✅ | Renders `docs/*.md`; paths outside `docs/` are refused |
 
 Train page details:

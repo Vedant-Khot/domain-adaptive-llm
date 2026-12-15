@@ -16,6 +16,25 @@
 | Asthma | 16 | 10.46 → – | – | ⏳ retraining (out of memory) |
 | Depression | 18 | 10.83 → – | – | ⏳ retraining (out of memory) |
 
+## Phase 3b: Qwen3-1.7B + Stage 2 Q&A SFT (Local RTX 5060 Ti, 2026-12-14/15)
+
+**Model:** `Qwen/Qwen3-1.7B` (`bfloat16`) + LoRA (`r=16`, `alpha=32`), 20,000 PubMed abstracts (`2000–2024`) + MedlinePlus pages (used once, leak-filtered) + Stage 2 Q&A SFT (`--sft`, `PubMedQA` / non-test `MedQuAD`).
+
+| Topic | Test Qs | `answer_ppl` (base → adapted) | `general_ppl` (base → adapted) | SFT pairs | Result |
+|---|---|---|---|---|---|
+| Diabetes | 150 | 14.66 → 5.64 (−62%) | 37.03 → 25.40 (−31%) | 338 | ✅ kept, live on Ask |
+| Hypertension | 37 | 12.77 → 4.80 (−62%) | 37.03 → 25.31 (−32%) | 348 | ✅ kept, live on Ask |
+| Heart failure | 28 | 10.97 → 4.29 (−61%) | 37.03 → 25.39 (−31%) | 309 | ✅ kept, live on Ask |
+| Asthma | 16 | 19.65 → 6.20 (−68%) | 37.03 → 25.45 (−31%) | 316 | ✅ kept, live on Ask |
+| Depression | 18 | 16.75 → 6.14 (−63%) | 37.03 → 25.16 (−32%) | 333 | ✅ kept, live on Ask |
+| Stroke | 68 | 13.80 → 5.07 (−63%) | 37.03 → 25.15 (−32%) | 331 | ✅ kept, live on Ask |
+| Alzheimer's | 51 | 13.40 → 5.25 (−61%) | 37.03 → 25.26 (−32%) | 304 | ✅ kept, live on Ask |
+| Parkinson's | 67 | 15.66 → 5.72 (−63%) | 37.03 → 25.30 (−32%) | 304 | ✅ kept, live on Ask |
+| Kidney disease | 150 | 15.46 → 5.88 (−62%) | 37.03 → 25.57 (−31%) | 302 | ✅ kept, live on Ask |
+| Epilepsy | 97 | 16.00 → 5.88 (−63%) | 37.03 → 25.34 (−32%) | 304 | ✅ kept, live on Ask |
+| Anemia | 145 | 12.89 → 4.99 (−61%) | 37.03 → 25.46 (−31%) | 304 | ✅ kept, live on Ask |
+| Osteoporosis | 36 | 11.09 → 4.76 (−57%) | 37.03 → 25.50 (−31%) | 304 | ✅ kept, live on Ask |
+
 ## What we learned
 
 1. **LoRA did not cause forgetting.** General English perplexity *dropped* about 15%, while full fine-tuning of GPT-2 raised it 23% (v5). The base weights are frozen, and PubMed is formal English, close in style to the general text.
